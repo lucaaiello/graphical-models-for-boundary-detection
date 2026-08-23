@@ -33,6 +33,12 @@ data analysis/validation/
 # assessments under Simulation experiments/.
 Simulation experiments/**/results/
 
+# Keep the online Simulation experiments/ tree code-only. These local audit,
+# workflow-note, and manuscript-fragment files are not repository inputs.
+Simulation experiments/README.md
+Simulation experiments/SAMPLER_AUDIT.md
+Simulation experiments/**/*.tex
+
 # Superseded simulation trees. These may be retained locally for archival
 # reference, but they are not part of the current reproducibility workflow.
 /CAR/

@@ -52,8 +52,6 @@ Simulation experiments/
   Misspecified model/
   Lee Mitchell comparison/
   Multivariate Li comparison/
-  README.md                              complete simulation run order
-  SAMPLER_AUDIT.md                       audit of superseded samplers
 ```
 
 The R drivers are the supported user interface. They construct and validate
@@ -227,9 +225,7 @@ iterations, 10,000 retained draws, and no thinning. Metropolis proposal scales
 and covariance matrices adapt during warm-up and are frozen before retained
 sampling.
 
-See [`Simulation experiments/README.md`](<Simulation experiments/README.md>)
-for model definitions, quick mode, resuming runs, and the generated directory
-structure. The production run order is given below.
+The production run order and generated manuscript artifacts are given below.
 
 ### MCAR comparison
 
