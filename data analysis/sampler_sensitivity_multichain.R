@@ -403,7 +403,7 @@ row.names(edge_probability_comparison) <- NULL
 row.names(fitted_log_risk_comparison) <- NULL
 row.names(fitted_log_risk_values) <- NULL
 
-# RESULT: Supplementary sampler-sensitivity CSV tables ------------------------
+# RESULT SOURCES: Supplementary Tables S20--S22 and Figures S27--S28 -----------
 convergence_csv <- write_csv(
   convergence_comparison,
   file.path(
@@ -426,7 +426,7 @@ log_risk_csv <- write_csv(
   )
 )
 
-# RESULT: Supplementary sampler convergence table -----------------------------
+# RESULT: Supplementary Table S20 - sampler convergence comparison ------------
 convergence_tex_rows <- vapply(seq_len(nrow(convergence_comparison)), function(i) {
   x <- convergence_comparison[i, ]
   paste0(
@@ -463,7 +463,7 @@ convergence_tex <- write_tex(
   )
 )
 
-# RESULT: Supplementary sampler boundary-robustness table ----------------------
+# RESULT: Supplementary Table S21 - sampler boundary robustness ---------------
 boundary_tex_rows <- vapply(seq_len(nrow(boundary_comparison)), function(i) {
   x <- boundary_comparison[i, ]
   paste0(
@@ -498,7 +498,7 @@ boundary_tex <- write_tex(
   )
 )
 
-# RESULT: Supplementary fitted log-risk agreement table -----------------------
+# RESULT: Supplementary Table S22 - fitted log-risk agreement -----------------
 log_risk_tex_rows <- vapply(
   seq_len(nrow(fitted_log_risk_comparison)),
   function(i) {
@@ -535,7 +535,7 @@ log_risk_tex <- write_tex(
   )
 )
 
-# RESULT: Supplementary sampler boundary-probability agreement figure ----------
+# RESULT: Supplementary Figure S27 - boundary-probability agreement -----------
 specification_levels <- specifications$label
 edge_probability_comparison$specification_label <- factor(
   edge_probability_comparison$specification_label,
@@ -569,7 +569,7 @@ boundary_plot_pdf <- file.path(
 )
 ggplot2::ggsave(boundary_plot_pdf, boundary_plot, width = 9, height = 10)
 
-# RESULT: Supplementary sampler fitted-log-risk agreement figure ---------------
+# RESULT: Supplementary Figure S28 - fitted log-risk agreement ----------------
 fitted_log_risk_values$specification_label <- factor(
   fitted_log_risk_values$specification_label, levels = specification_levels
 )

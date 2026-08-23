@@ -1,7 +1,7 @@
 
 # Real-data analysis: commit only the current reproducibility source files and
-# immutable input data. Everything else under data analysis/ is either legacy
-# code or generated output.
+# immutable input data. Everything else under data analysis/ is local or
+# generated output.
 data analysis/*
 !data analysis/data/
 !data analysis/data/**
@@ -29,6 +29,17 @@ data analysis/validation/
 # MCMC outputs, logs, and plots inside simulation runs elsewhere in the repo.
 **/runs_*/
 
+# Current simulation outputs. All directories are created by the drivers and
+# assessments under Simulation experiments/.
+Simulation experiments/**/results/
+
+# Superseded simulation trees. These may be retained locally for archival
+# reference, but they are not part of the current reproducibility workflow.
+/CAR/
+/Lee_Mitchell_comparison/
+/Misspecified models/
+/Multivariate_Li_comparison/
+
 # local notes and manuscript copies
 roadmap.txt
 Boundary_Analysis_Adjacency_Modeling_JASA.pdf
@@ -37,3 +48,9 @@ Boundary_Analysis_Adjacency_Modeling_JASA_resp.pdf
 
 # local agent configuration and metadata
 .agents/
+
+# local R and RStudio session files
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/

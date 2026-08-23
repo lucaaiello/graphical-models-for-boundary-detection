@@ -451,7 +451,7 @@ edge_changes_file <- file.path(
 )
 write_csv(edge_changes, edge_changes_file)
 
-# RESULT: main sensitivity table ----------------------------------------------
+# RESULT: Supplementary Table S19 - model-specification sensitivity ----------
 clean_overlap <- overlap_summary[
   overlap_summary$specification_A == "Mean--Adjacency" &
     overlap_summary$specification_B == "Mean",
@@ -510,7 +510,7 @@ write_text(c(
   "\\hline", latex_rows, "\\hline", "\\end{tabular}", "\\end{table}"
 ), sensitivity_tex)
 
-# RESULT: fitted relative-risk sensitivity ------------------------------------
+# RESULT SOURCE: fitted relative-risk sensitivity -----------------------------
 fitted_risk_table <- do.call(rbind, lapply(names(specifications), function(s) {
   data.frame(
     specification = specifications[[s]]$label,
@@ -548,7 +548,7 @@ fitted_risk_summary_file <- file.path(
 )
 write_csv(fitted_risk_summary, fitted_risk_summary_file)
 
-# RESULT: boundary-probability agreement figure -------------------------------
+# RESULT: Supplementary Figure S25 - boundary-probability agreement -----------
 agreement_pairs <- pair_definitions[1:2]
 agreement_data <- do.call(rbind, lapply(agreement_pairs, function(pair) {
   do.call(rbind, lapply(seq_len(n_diseases), function(disease) {
@@ -604,7 +604,7 @@ ggplot2::ggsave(agreement_pdf, agreement_plot, width = 12, height = 11)
 ggplot2::ggsave(agreement_png, agreement_plot, width = 12, height = 11,
                 dpi = 300)
 
-# RESULT: Mean--Adjacency versus Mean FDR boundary map -------------------------
+# RESULT: Supplementary Figure S26 - Mean--Adjacency versus Mean boundaries ---
 # Intersect county boundaries rather than the polygon interiors. Some polygons
 # in the maps database are not valid GEOS polygon rings, although their
 # boundaries are valid and were used successfully by the main postprocessor.

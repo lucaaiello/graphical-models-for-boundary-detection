@@ -311,7 +311,7 @@ sensitivity_artifacts <- rbind(
       "Tables",
       "boundary_sensitivity_table_multichain_three_specifications.tex"
     ),
-    "sensitivity_analysis_multichain.R", "main_and_supplement"
+    "sensitivity_analysis_multichain.R", "supplement"
   ),
   artifact_row(
     "boundary_sensitivity_table_multichain_three_specifications_csv",
@@ -503,7 +503,7 @@ ppc_artifacts <- rbind(
     file.path(
       "Tables", "observation_ppc_summary_multichain_three_specifications.tex"
     ),
-    "posterior_predictive_checks_multichain.R", "main_and_supplement"
+    "posterior_predictive_checks_multichain.R", "supplement"
   ),
   artifact_row(
     "observation_ppc_summary_multichain_three_specifications_csv",
@@ -515,16 +515,15 @@ ppc_artifacts <- rbind(
     NA_character_, "posterior_predictive_checks_multichain.R", "source_data"
   ),
   artifact_row(
-    "unusual_observations_ppc_multichain_three_specifications_tex", "table",
+    "unusual_observations_ppc_multichain_three_specifications_tex",
+    "diagnostic_table",
     "three_specifications",
     file.path(
       ppc_dir, "tables",
       "unusual_observations_ppc_multichain_three_specifications.tex"
     ),
-    file.path(
-      "Tables", "unusual_observations_ppc_multichain_three_specifications.tex"
-    ),
-    "posterior_predictive_checks_multichain.R", "supplement"
+    NA_character_,
+    "posterior_predictive_checks_multichain.R", "diagnostic"
   ),
   artifact_row(
     "unusual_observations_ppc_multichain_three_specifications_csv",
@@ -604,49 +603,58 @@ artifact_code_marker <- function(artifact, generator) {
       return("# RESULT: Supplementary Figures S6, S11, and S20")
     }
     if (grepl("^pooled_table_S(16|17|18)_", artifact)) {
-      return("# RESULT: Supplementary Tables S16--S18")
+      return("# RESULT: Supplementary Tables S16, S17, and S18")
     }
     return("# RESULT SOURCES: manuscript numerical summaries and diagnostics")
   }
   if (generator == "sensitivity_analysis_multichain.R") {
     if (grepl("^boundary_probability_agreement_", artifact)) {
-      return("# RESULT: boundary-probability agreement figure")
+      return("# RESULT: Supplementary Figure S25")
     }
     if (grepl("^boundary_maps_", artifact)) {
-      return("# RESULT: Mean--Adjacency versus Mean FDR boundary map")
+      return("# RESULT: Supplementary Figure S26")
     }
     if (grepl("^fitted_", artifact)) {
-      return("# RESULT: fitted relative-risk sensitivity")
+      return("# RESULT SOURCE: fitted relative-risk sensitivity")
     }
     if (grepl("^edge_boundary_probabilities_", artifact)) {
       return("# RESULT: complete edge-level probabilities and FDR selections")
     }
-    return("# RESULT: main sensitivity table")
+    if (grepl("^boundary_sensitivity_table_", artifact)) {
+      return("# RESULT: Supplementary Table S19")
+    }
+    return("# RESULT: complete edge-level probabilities and FDR selections")
   }
   if (generator == "sampler_sensitivity_multichain.R") {
     if (grepl("convergence", artifact)) {
-      return("# RESULT: Supplementary sampler convergence table")
+      return("# RESULT: Supplementary Table S20")
     }
-    if (grepl("fitted_log_risk", artifact)) {
-      return("# RESULT: Supplementary fitted log-risk agreement")
+    if (grepl("^sampler_boundary_robustness_", artifact)) {
+      return("# RESULT: Supplementary Table S21")
+    }
+    if (grepl("^sampler_fitted_log_risk_.*_(tex|csv)$", artifact)) {
+      return("# RESULT: Supplementary Table S22")
     }
     if (grepl("boundary_probability_agreement", artifact)) {
-      return("# RESULT: Supplementary sampler boundary-probability agreement figure")
+      return("# RESULT: Supplementary Figure S27")
     }
-    return("# RESULT: Supplementary sampler boundary-robustness table")
+    if (grepl("^sampler_fitted_log_risk_", artifact)) {
+      return("# RESULT: Supplementary Figure S28")
+    }
+    return("# RESULT SOURCES: Supplementary Tables S20--S22 and Figures S27--S28")
   }
   if (generator == "posterior_predictive_checks_multichain.R") {
-    if (grepl("^ppc_multichain", artifact) || grepl("^global_ppc", artifact)) {
-      return("# RESULT: global PPC figure")
+    if (grepl("^ppc_multichain", artifact)) {
+      return("# RESULT: Supplementary Figure S29")
     }
     if (grepl("^observed_vs_fitted", artifact)) {
-      return("# RESULT: observed-versus-fitted PPC figure")
+      return("# RESULT: Supplementary Figure S30")
     }
     if (grepl("^observation_ppc_summary", artifact)) {
-      return("# RESULT: observation-level PPC summary table")
+      return("# RESULT: Supplementary Table S23")
     }
     if (grepl("^unusual_observations", artifact)) {
-      return("# RESULT: low-predictive-support observations table")
+      return("# DIAGNOSTIC OUTPUT: low-predictive-support observations")
     }
     return("# RESULT: complete machine-readable global and observation-level PPC tables")
   }

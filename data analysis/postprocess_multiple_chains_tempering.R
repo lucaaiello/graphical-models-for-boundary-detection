@@ -1511,7 +1511,7 @@ if (is_tempering_workflow) {
     invisible(summary)
   }
 
-  # RESULT: Supplementary Tables S16--S18 - pooled posterior summaries --------
+  # RESULT: Supplementary Tables S16, S17, and S18 - pooled summaries ---------
   # Adjacency = S16, Mean--Adjacency = S17, and Mean = S18.
   table_variable_names <- c(
     paste0("beta[", seq_len(ncol(supplement_draws$beta)), "]"),

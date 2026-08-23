@@ -534,7 +534,7 @@ global_exceptions_file <- file.path(
 )
 write_csv(global_exceptions, global_exceptions_file)
 
-# RESULT: observation-level PPC summary table ---------------------------------
+# RESULT: Supplementary Table S23 - observation-level PPC summary -------------
 specification_labels <- vapply(specifications, `[[`, character(1L), "label")
 observation_summary <- do.call(rbind, lapply(
   specification_labels, function(specification) {
@@ -586,7 +586,7 @@ write_text(c(
   "\\end{table}"
 ), observation_summary_tex)
 
-# RESULT: low-predictive-support observations table ---------------------------
+# DIAGNOSTIC OUTPUT: low-predictive-support observations (not numbered) -------
 unusual <- pointwise_ppc[pointwise_ppc$low_predictive_support,]
 unusual <- unusual[order(
   unusual$two_sided_mid_tail_probability,
@@ -648,7 +648,7 @@ write_text(c(
   "\\hline", unusual_rows, "\\hline", "\\end{tabular}", "\\end{table}"
 ), unusual_tex)
 
-# RESULT: global PPC figure ----------------------------------------------------
+# RESULT: Supplementary Figure S29 - global posterior predictive checks -------
 global_plot_data <- global_ppc
 global_plot_data$specification <- factor(
   global_plot_data$specification, levels = rev(specification_labels)
@@ -696,7 +696,7 @@ ggplot2::ggsave(global_ppc_pdf, global_ppc_plot, width = 14, height = 10)
 ggplot2::ggsave(global_ppc_png, global_ppc_plot, width = 14, height = 10,
                 dpi = 300)
 
-# RESULT: observed-versus-fitted PPC figure -----------------------------------
+# RESULT: Supplementary Figure S30 - observed-versus-fitted PPC ---------------
 observed_plot_data <- pointwise_ppc
 observed_plot_data$specification <- factor(
   observed_plot_data$specification, levels = specification_labels
