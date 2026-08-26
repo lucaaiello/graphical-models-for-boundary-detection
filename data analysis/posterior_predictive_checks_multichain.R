@@ -45,9 +45,23 @@ if (length(missing_packages)) {
 }
 
 specifications <- list(
-  adj = list(label = "Adjacency", seed_offset = 1000L),
-  meanadj = list(label = "Mean--Adjacency", seed_offset = 2000L),
-  mean = list(label = "Mean", seed_offset = 3000L)
+  adj = list(
+    label = "Adjacency", plot_label = "Learned\u2013adjacency",
+    table_label = "Learned--adjacency",
+    seed_offset = 1000L
+  ),
+  meanadj = list(
+    label = "Mean--Adjacency",
+    plot_label = "Mean\u2013adjusted\nlearned\u2013adjacency",
+    table_label = "Mean--adjusted learned--adjacency",
+    seed_offset = 2000L
+  ),
+  mean = list(
+    label = "Mean",
+    plot_label = "Mean\u2013adjusted\nfixed\u2013adjacency",
+    table_label = "Mean--adjusted fixed--adjacency",
+    seed_offset = 3000L
+  )
 )
 disease_names <- c("Lung", "Esophageal", "Larynx", "Colorectal")
 n_chains <- 6L
@@ -536,17 +550,24 @@ write_csv(global_exceptions, global_exceptions_file)
 
 # RESULT: Supplementary Table S23 - observation-level PPC summary -------------
 specification_labels <- vapply(specifications, `[[`, character(1L), "label")
+table_specification_labels <- vapply(
+  specifications, `[[`, character(1L), "table_label"
+)
+names(table_specification_labels) <- specification_labels
 observation_summary <- do.call(rbind, lapply(
   specification_labels, function(specification) {
     x <- pointwise_ppc[pointwise_ppc$specification == specification,]
     data.frame(
-      Specification = specification,
+      Specification = unname(table_specification_labels[specification]),
       Observed = mean(x$observed_count),
       Predicted = mean(x$predictive_mean),
       Lower = mean(x$predictive_lower_95),
       Upper = mean(x$predictive_upper_95),
       Coverage = mean(x$pointwise_95_coverage),
       `Low support` = sum(x$low_predictive_support),
+      `Max abs standardized residual` = max(
+        abs(x$standardized_predictive_residual), na.rm = TRUE
+      ),
       check.names = FALSE
     )
   }
@@ -557,11 +578,12 @@ observation_summary_csv <- file.path(
 )
 write_csv(observation_summary, observation_summary_csv)
 summary_rows <- sprintf(
-  "%s & %.1f & %.1f & %.1f & %.1f & %.3f & %d \\\\",
+  "%s & %.1f & %.1f & %.1f & %.1f & %.3f & %d & %.2f \\\\",
   observation_summary$Specification, observation_summary$Observed,
   observation_summary$Predicted, observation_summary$Lower,
   observation_summary$Upper, observation_summary$Coverage,
-  observation_summary[["Low support"]]
+  observation_summary[["Low support"]],
+  observation_summary[["Max abs standardized residual"]]
 )
 observation_summary_tex <- file.path(
   tables_dir,
@@ -574,15 +596,21 @@ write_text(c(
     "150,000 retained cold-posterior draws pooled across six adaptive-",
     "tempering runs per specification. Observed counts, predictive means, ",
     "and predictive limits are averages over the 232 county--cancer ",
-    "observations; coverage and low support are evaluated pointwise.}"
+    "observations. ``Coverage'' is the mean pointwise coverage indicator, ",
+    "``Low support'' is the number of observations with ",
+    "$p_{\\mathrm{mid},2}<", unusual_threshold,
+    "$, and Max. $|r_{id}|$ is the largest absolute ",
+    "standardized posterior predictive residual.}"
   ),
-  "\\label{tab:observation_ppc}", "\\begin{tabular}{lrrrrrr}",
+  "\\label{tab:observation_ppc}", "\\resizebox{\\textwidth}{!}{%",
+  "\\begin{tabular}{lrrrrrrr}",
   "\\hline",
   paste0(
     "Specification & Mean observed & Mean predicted & Mean lower & Mean upper & ",
-    "Coverage & Low support \\\\"
+    "Coverage & Low support & Max. $|r_{id}|$ \\\\"
   ),
   "\\hline", summary_rows, "\\hline", "\\end{tabular}",
+  "}",
   "\\end{table}"
 ), observation_summary_tex)
 
@@ -650,8 +678,13 @@ write_text(c(
 
 # RESULT: Supplementary Figure S29 - global posterior predictive checks -------
 global_plot_data <- global_ppc
+plot_specification_labels <- vapply(
+  specifications, `[[`, character(1L), "plot_label"
+)
+names(plot_specification_labels) <- specification_labels
 global_plot_data$specification <- factor(
-  global_plot_data$specification, levels = rev(specification_labels)
+  unname(plot_specification_labels[global_plot_data$specification]),
+  levels = rev(unname(plot_specification_labels))
 )
 global_plot_data$cancer <- factor(global_plot_data$cancer,
                                   levels = disease_names)
@@ -692,21 +725,25 @@ global_ppc_pdf <- file.path(
   figures_dir, "ppc_multichain_three_specifications.pdf"
 )
 global_ppc_png <- sub("\\.pdf$", ".png", global_ppc_pdf)
-ggplot2::ggsave(global_ppc_pdf, global_ppc_plot, width = 14, height = 10)
+ggplot2::ggsave(
+  global_ppc_pdf, global_ppc_plot, width = 14, height = 10,
+  device = grDevices::cairo_pdf
+)
 ggplot2::ggsave(global_ppc_png, global_ppc_plot, width = 14, height = 10,
                 dpi = 300)
 
 # RESULT: Supplementary Figure S30 - observed-versus-fitted PPC ---------------
 observed_plot_data <- pointwise_ppc
 observed_plot_data$specification <- factor(
-  observed_plot_data$specification, levels = specification_labels
+  unname(plot_specification_labels[observed_plot_data$specification]),
+  levels = unname(plot_specification_labels)
 )
 observed_plot_data$cancer <- factor(observed_plot_data$cancer,
                                     levels = disease_names)
 observed_plot_data$panel <- factor(
   paste(observed_plot_data$cancer, observed_plot_data$specification, sep = "\n"),
   levels = unlist(lapply(disease_names, function(cancer) {
-    paste(cancer, specification_labels, sep = "\n")
+    paste(cancer, unname(plot_specification_labels), sep = "\n")
   }))
 )
 observed_plot_data$flag_label <- ifelse(
@@ -769,7 +806,7 @@ observed_vs_fitted_pdf <- file.path(
 )
 observed_vs_fitted_png <- sub("\\.pdf$", ".png", observed_vs_fitted_pdf)
 ggplot2::ggsave(observed_vs_fitted_pdf, observed_vs_fitted_plot,
-                width = 10, height = 13)
+                width = 10, height = 13, device = grDevices::cairo_pdf)
 ggplot2::ggsave(observed_vs_fitted_png, observed_vs_fitted_plot,
                 width = 10, height = 13, dpi = 300)
 

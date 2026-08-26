@@ -50,9 +50,17 @@ if (length(missing_packages)) {
 }
 
 specifications <- list(
-  adj = list(label = "Adjacency", order = 1L),
-  meanadj = list(label = "Mean--Adjacency", order = 2L),
-  mean = list(label = "Mean", order = 3L)
+  adj = list(
+    label = "Adjacency", plot_label = "Learned\u2013adjacency", order = 1L
+  ),
+  meanadj = list(
+    label = "Mean--Adjacency",
+    plot_label = "Mean\u2013adjusted\nlearned\u2013adjacency", order = 2L
+  ),
+  mean = list(
+    label = "Mean",
+    plot_label = "Mean\u2013adjusted\nfixed\u2013adjacency", order = 3L
+  )
 )
 disease_names <- c("Lung", "Esophageal", "Larynx", "Colorectal")
 n_chains <- 6L
@@ -556,14 +564,27 @@ agreement_data <- do.call(rbind, lapply(agreement_pairs, function(pair) {
       probability_A = results[[pair$A]]$probabilities[, disease],
       probability_B = results[[pair$B]]$probabilities[, disease],
       cancer = disease_names[[disease]],
-      comparison = paste(pair$comparison, pair$label_A, "vs", pair$label_B,
-                         sep = "\n"),
+      comparison = paste(
+        gsub("\n", " ", specifications[[pair$A]]$plot_label),
+        "vs",
+        gsub("\n", " ", specifications[[pair$B]]$plot_label),
+        sep = "\n"
+      ),
       stringsAsFactors = FALSE
     )
   }))
 }))
+agreement_data$comparison <- factor(
+  agreement_data$comparison,
+  levels = unique(agreement_data$comparison)
+)
+agreement_group <- paste(
+  match(agreement_data$cancer, disease_names),
+  match(agreement_data$comparison, unique(agreement_data$comparison)),
+  sep = "_"
+)
 agreement_annotations <- do.call(rbind, lapply(split(
-  agreement_data, interaction(agreement_data$cancer, agreement_data$comparison)
+  agreement_data, agreement_group
 ), function(x) {
   data.frame(
     probability_A = 0.03, probability_B = 0.97,
@@ -587,12 +608,12 @@ agreement_plot <- ggplot2::ggplot(
   ggplot2::facet_grid(cancer ~ comparison) +
   ggplot2::coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
   ggplot2::labs(
-    x = "Boundary probability under the first named model",
-    y = "Boundary probability under the second named model"
+    x = "Posterior boundary probability",
+    y = "Posterior boundary probability"
   ) +
   ggplot2::theme_bw(base_size = 11) +
   ggplot2::theme(
-    strip.text = ggplot2::element_text(face = "bold", size = 9),
+    strip.text = ggplot2::element_text(face = "bold", size = 8.5),
     panel.grid.minor = ggplot2::element_blank()
   )
 agreement_pdf <- file.path(
@@ -600,15 +621,17 @@ agreement_pdf <- file.path(
   "boundary_probability_agreement_multichain_three_specifications.pdf"
 )
 agreement_png <- sub("\\.pdf$", ".png", agreement_pdf)
-ggplot2::ggsave(agreement_pdf, agreement_plot, width = 12, height = 11)
+ggplot2::ggsave(
+  agreement_pdf, agreement_plot, width = 12, height = 11,
+  device = grDevices::cairo_pdf
+)
 ggplot2::ggsave(agreement_png, agreement_plot, width = 12, height = 11,
                 dpi = 300)
 
-# RESULT: Supplementary Figure S26 - Mean--Adjacency versus Mean boundaries ---
+# RESULT: Supplementary Figure S26 - learned versus fixed adjacency boundaries
 # Intersect county boundaries rather than the polygon interiors. Some polygons
 # in the maps database are not valid GEOS polygon rings, although their
 # boundaries are valid and were used successfully by the main postprocessor.
-# Preserve point-only Queen adjacencies as points for plotting with crosses.
 county_geometry <- sf::st_geometry(reference$county_map)
 edge_geometries <- vector("list", n_edges)
 valid_geometry <- logical(n_edges)
@@ -623,18 +646,14 @@ for (edge in seq_len(n_edges)) {
   }
   dimensions <- sf::st_dimension(shared_boundary)
   linear_part <- shared_boundary[dimensions == 1L]
-  point_part <- shared_boundary[dimensions == 0L]
   if (length(linear_part) && !all(sf::st_is_empty(linear_part))) {
     edge_geometries[[edge]] <- sf::st_union(linear_part)[[1L]]
-    valid_geometry[[edge]] <- TRUE
-  } else if (length(point_part) && !all(sf::st_is_empty(point_part))) {
-    edge_geometries[[edge]] <- sf::st_union(point_part)[[1L]]
     valid_geometry[[edge]] <- TRUE
   }
 }
 if (!all(valid_geometry)) {
   warning(
-    "No drawable geometry was recovered for ", sum(!valid_geometry),
+    "No shared line geometry was recovered for ", sum(!valid_geometry),
     " neighboring county pair(s); those edges are omitted from the map."
   )
 }
@@ -650,7 +669,10 @@ map_rows <- do.call(rbind, lapply(seq_len(n_diseases), function(disease) {
   fixed <- results$mean$selections[, disease]
   category <- ifelse(
     adaptive & fixed, "Common",
-    ifelse(adaptive, "Mean--Adjacency only", ifelse(fixed, "Mean only", NA))
+    ifelse(
+      adaptive, "Learned adjacency only",
+      ifelse(fixed, "Fixed adjacency only", NA)
+    )
   )
   data.frame(
     edge_id = which(!is.na(category)),
@@ -663,12 +685,9 @@ map_edges <- merge(map_rows, edge_geometry_sf, by = "edge_id", sort = FALSE)
 map_edges <- sf::st_as_sf(map_edges)
 map_edges$category <- factor(
   map_edges$category,
-  levels = c("Common", "Mean--Adjacency only", "Mean only")
+  levels = c("Common", "Learned adjacency only", "Fixed adjacency only")
 )
 map_edges$cancer <- factor(map_edges$cancer, levels = disease_names)
-geometry_types <- as.character(sf::st_geometry_type(map_edges))
-line_edges <- map_edges[grepl("LINE", geometry_types),]
-point_edges <- map_edges[grepl("POINT", geometry_types),]
 
 boundary_map_plot <- ggplot2::ggplot() +
   ggplot2::geom_sf(
@@ -676,21 +695,21 @@ boundary_map_plot <- ggplot2::ggplot() +
     linewidth = 0.25
   ) +
   ggplot2::geom_sf(
-    data = line_edges, ggplot2::aes(color = category), linewidth = 1.1,
-    lineend = "round"
-  ) +
-  ggplot2::geom_sf(
-    data = point_edges, ggplot2::aes(color = category), shape = 4,
-    size = 2.4, stroke = 1.1
+    data = map_edges, ggplot2::aes(color = category), linewidth = 1.1,
+    lineend = "round", key_glyph = "path"
   ) +
   ggplot2::facet_wrap(~ cancer, ncol = 2) +
   ggplot2::scale_color_manual(values = c(
-    "Common" = "#3B3B3B", "Mean--Adjacency only" = "#009E73",
-    "Mean only" = "#0072B2"
+    "Common" = "#3B3B3B", "Learned adjacency only" = "#009E73",
+    "Fixed adjacency only" = "#0072B2"
   ), drop = FALSE) +
   ggplot2::coord_sf(datum = NA) +
   ggplot2::labs(
-    title = "Mean--Adjacency versus Mean",
+    title = paste(
+      "Mean\u2013adjusted learned\u2013adjacency versus",
+      "Mean\u2013adjusted fixed\u2013adjacency",
+      sep = "\n"
+    ),
     color = "Pooled FDR boundary class",
     caption = paste(
       "Both models use the same covariate-adjusted mean;",
@@ -707,7 +726,10 @@ boundary_map_pdf <- file.path(
   figures_dir, "boundary_maps_multichain_meanadj_vs_mean.pdf"
 )
 boundary_map_png <- sub("\\.pdf$", ".png", boundary_map_pdf)
-ggplot2::ggsave(boundary_map_pdf, boundary_map_plot, width = 10, height = 9)
+ggplot2::ggsave(
+  boundary_map_pdf, boundary_map_plot, width = 10, height = 9,
+  device = grDevices::cairo_pdf
+)
 ggplot2::ggsave(boundary_map_png, boundary_map_plot, width = 10, height = 9,
                 dpi = 300, bg = "white")
 

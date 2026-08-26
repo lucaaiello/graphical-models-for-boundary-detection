@@ -61,6 +61,11 @@ if (length(missing_packages)) {
 specifications <- data.frame(
   specification = c("adj", "meanadj", "mean"),
   label = c("Adjacency", "Mean--Adjacency", "Mean"),
+  plot_label = c(
+    "Learned\u2013adjacency",
+    "Mean\u2013adjusted\nlearned\u2013adjacency",
+    "Mean\u2013adjusted\nfixed\u2013adjacency"
+  ),
   order = seq_len(3L),
   stringsAsFactors = FALSE
 )
@@ -536,10 +541,13 @@ log_risk_tex <- write_tex(
 )
 
 # RESULT: Supplementary Figure S27 - boundary-probability agreement -----------
-specification_levels <- specifications$label
-edge_probability_comparison$specification_label <- factor(
-  edge_probability_comparison$specification_label,
-  levels = specification_levels
+plot_specification_levels <- specifications$plot_label
+edge_probability_comparison$specification_plot_label <- factor(
+  specifications$plot_label[match(
+    edge_probability_comparison$specification,
+    specifications$specification
+  )],
+  levels = plot_specification_levels
 )
 edge_probability_comparison$cancer <- factor(
   edge_probability_comparison$cancer, levels = disease_names
@@ -555,7 +563,7 @@ boundary_plot <- ggplot2::ggplot(
     intercept = 0, slope = 1, linetype = "dashed", color = "grey45"
   ) +
   ggplot2::geom_point(alpha = 0.55, size = 0.7, color = "#2166AC") +
-  ggplot2::facet_grid(cancer ~ specification_label) +
+  ggplot2::facet_grid(cancer ~ specification_plot_label) +
   ggplot2::coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
   ggplot2::labs(
     x = "Adaptive-tempering posterior boundary probability",
@@ -567,11 +575,18 @@ boundary_plot_pdf <- file.path(
   figures_dir,
   "sampler_boundary_probability_agreement_multichain_three_specifications.pdf"
 )
-ggplot2::ggsave(boundary_plot_pdf, boundary_plot, width = 9, height = 10)
+ggplot2::ggsave(
+  boundary_plot_pdf, boundary_plot, width = 9, height = 10,
+  device = grDevices::cairo_pdf
+)
 
 # RESULT: Supplementary Figure S28 - fitted log-risk agreement ----------------
-fitted_log_risk_values$specification_label <- factor(
-  fitted_log_risk_values$specification_label, levels = specification_levels
+fitted_log_risk_values$specification_plot_label <- factor(
+  specifications$plot_label[match(
+    fitted_log_risk_values$specification,
+    specifications$specification
+  )],
+  levels = plot_specification_levels
 )
 fitted_log_risk_values$cancer <- factor(
   fitted_log_risk_values$cancer, levels = disease_names
@@ -587,7 +602,7 @@ log_risk_plot <- ggplot2::ggplot(
     intercept = 0, slope = 1, linetype = "dashed", color = "grey45"
   ) +
   ggplot2::geom_point(alpha = 0.70, size = 0.9, color = "#B2182B") +
-  ggplot2::facet_grid(cancer ~ specification_label, scales = "free") +
+  ggplot2::facet_grid(cancer ~ specification_plot_label, scales = "free") +
   ggplot2::labs(
     x = "Adaptive-tempering posterior mean fitted log-risk",
     y = "Non-tempered posterior mean fitted log-risk"
@@ -598,7 +613,10 @@ log_risk_plot_pdf <- file.path(
   figures_dir,
   "sampler_fitted_log_risk_agreement_multichain_three_specifications.pdf"
 )
-ggplot2::ggsave(log_risk_plot_pdf, log_risk_plot, width = 9, height = 10)
+ggplot2::ggsave(
+  log_risk_plot_pdf, log_risk_plot, width = 9, height = 10,
+  device = grDevices::cairo_pdf
+)
 
 artifacts <- c(
   convergence_csv = convergence_csv,
