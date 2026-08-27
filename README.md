@@ -38,9 +38,7 @@ source("install.R")
 The samplers are compiled at run time with `Rcpp::sourceCpp()` and require a
 working C/C++ toolchain: Rtools on Windows, the Xcode command-line tools on
 macOS, or the corresponding system compiler toolchain on Linux. The C++
-samplers use `RcppArmadillo`; they do not use `RcppGSL` or the GNU Scientific
-Library. Spatial data manipulation and plotting use `sf`; the archived
-`maptools`, `rgeos`, and `gpclib` packages are not required.
+samplers use `RcppArmadillo`. Spatial data manipulation and plotting use `sf`.
 
 The reference results were generated on 64-bit Windows 11 with R 4.4.1 and
 six parallel workers. Recorded core package versions include Rcpp 1.0.12,
