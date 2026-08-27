@@ -241,7 +241,7 @@ post-processed for all three specifications, run:
 source("data analysis/sampler_sensitivity_multichain.R")
 ```
 
-This creates the reported transition-kernel comparisons under
+This creates the reported sampling-strategy sensitivity comparisons under
 `data analysis/sampler_sensitivity/`.
 
 Finally, after all SEER artifacts have been generated, run:
