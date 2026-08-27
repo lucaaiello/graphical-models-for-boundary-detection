@@ -319,7 +319,7 @@ for (site_index in seq_along(site_data)) {
   moran_rows[[site_index]] <- data.frame(
     cancer = c(
       lung = "Lung", esophageal = "Esophageal", larynx = "Larynx",
-      colorectal = "Colorectum"
+      colorectal = "Colorectal"
     )[[site]],
     distance_band = seq_len(11L),
     moran_i = moran_values,
@@ -329,7 +329,7 @@ for (site_index in seq_along(site_data)) {
 moran_data <- do.call(rbind, moran_rows)
 moran_data$cancer <- factor(
   moran_data$cancer,
-  levels = c("Lung", "Esophageal", "Larynx", "Colorectum")
+  levels = c("Lung", "Esophageal", "Larynx", "Colorectal")
 )
 figure_2 <- ggplot2::ggplot(
   moran_data, ggplot2::aes(distance_band, moran_i)
