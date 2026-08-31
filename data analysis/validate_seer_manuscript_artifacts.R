@@ -474,6 +474,42 @@ sampler_sensitivity_artifacts <- rbind(
 
 ppc_artifacts <- rbind(
   artifact_row(
+    "global_ppc_summary_main_multichain_three_specifications_tex", "table",
+    "three_specifications",
+    file.path(
+      ppc_dir, "tables",
+      "global_ppc_summary_main_multichain_three_specifications.tex"
+    ),
+    NA_character_, "posterior_predictive_checks_multichain.R", "main"
+  ),
+  artifact_row(
+    "global_ppc_summary_main_multichain_three_specifications_csv",
+    "table_source", "three_specifications",
+    file.path(
+      ppc_dir, "tables",
+      "global_ppc_summary_main_multichain_three_specifications.csv"
+    ),
+    NA_character_, "posterior_predictive_checks_multichain.R", "source_data"
+  ),
+  artifact_row(
+    "observation_ppc_diagnostic_summary_multichain_three_specifications_tex",
+    "table", "three_specifications",
+    file.path(
+      ppc_dir, "tables",
+      "observation_ppc_diagnostic_summary_multichain_three_specifications.tex"
+    ),
+    NA_character_, "posterior_predictive_checks_multichain.R", "supplement"
+  ),
+  artifact_row(
+    "observation_ppc_diagnostic_summary_multichain_three_specifications_csv",
+    "table_source", "three_specifications",
+    file.path(
+      ppc_dir, "tables",
+      "observation_ppc_diagnostic_summary_multichain_three_specifications.csv"
+    ),
+    NA_character_, "posterior_predictive_checks_multichain.R", "source_data"
+  ),
+  artifact_row(
     "ppc_multichain_three_specifications", "figure", "three_specifications",
     file.path(
       ppc_dir, "figures", "ppc_multichain_three_specifications.pdf"
@@ -492,27 +528,6 @@ ppc_artifacts <- rbind(
       "Images", "observed_vs_fitted_ppc_multichain_three_specifications.pdf"
     ),
     "posterior_predictive_checks_multichain.R", "supplement"
-  ),
-  artifact_row(
-    "observation_ppc_summary_multichain_three_specifications_tex", "table",
-    "three_specifications",
-    file.path(
-      ppc_dir, "tables",
-      "observation_ppc_summary_multichain_three_specifications.tex"
-    ),
-    file.path(
-      "Tables", "observation_ppc_summary_multichain_three_specifications.tex"
-    ),
-    "posterior_predictive_checks_multichain.R", "supplement"
-  ),
-  artifact_row(
-    "observation_ppc_summary_multichain_three_specifications_csv",
-    "table_source", "three_specifications",
-    file.path(
-      ppc_dir, "tables",
-      "observation_ppc_summary_multichain_three_specifications.csv"
-    ),
-    NA_character_, "posterior_predictive_checks_multichain.R", "source_data"
   ),
   artifact_row(
     "unusual_observations_ppc_multichain_three_specifications_tex",
@@ -644,14 +659,17 @@ artifact_code_marker <- function(artifact, generator) {
     return("# RESULT SOURCES: Supplementary Tables S20--S22 and Figures S27--S28")
   }
   if (generator == "posterior_predictive_checks_multichain.R") {
+    if (grepl("^global_ppc_summary_main", artifact)) {
+      return("# RESULT: main-manuscript table - global PPC summaries")
+    }
+    if (grepl("^observation_ppc_diagnostic_summary", artifact)) {
+      return("# RESULT: Supplementary Table S23 - observation-level PPC audit")
+    }
     if (grepl("^ppc_multichain", artifact)) {
       return("# RESULT: Supplementary Figure S29")
     }
     if (grepl("^observed_vs_fitted", artifact)) {
       return("# RESULT: Supplementary Figure S30")
-    }
-    if (grepl("^observation_ppc_summary", artifact)) {
-      return("# RESULT: Supplementary Table S23")
     }
     if (grepl("^unusual_observations", artifact)) {
       return("# DIAGNOSTIC OUTPUT: low-predictive-support observations")

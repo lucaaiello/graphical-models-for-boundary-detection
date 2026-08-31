@@ -273,7 +273,8 @@ missing artifact.
 | Table S18; Figures S17--S24 | `postprocess_multiple_chains_tempering.R`, `mean` | `pooled_table_S18_mean.*` and the specification-specific `pooled_*`, `shared_*`, and `mutual_*` files |
 | Table S19; Figures S25--S26 | `sensitivity_analysis_multichain.R` | `boundary_sensitivity_table_multichain_three_specifications.*`, `boundary_probability_agreement_multichain_three_specifications.*`, `boundary_maps_multichain_meanadj_vs_mean.*` |
 | Tables S20--S22; Figures S27--S28 | `sampler_sensitivity_multichain.R` | `sampler_convergence_comparison_*`, `sampler_boundary_robustness_*`, `sampler_fitted_log_risk_agreement_*`, `sampler_boundary_probability_agreement_*` |
-| Table S23; Figures S29--S30 | `posterior_predictive_checks_multichain.R` | `observation_ppc_summary_multichain_three_specifications.*`, `ppc_multichain_three_specifications.*`, `observed_vs_fitted_ppc_multichain_three_specifications.*` |
+| Main-article global PPC table; Figures S29--S30 | `posterior_predictive_checks_multichain.R` | `global_ppc_summary_main_multichain_three_specifications.*`, `ppc_multichain_three_specifications.*`, `observed_vs_fitted_ppc_multichain_three_specifications.*` |
+| Table S23: observation-level PPC diagnostics across 232 county--cancer observations | `posterior_predictive_checks_multichain.R` | `data analysis/ppc/tables/observation_ppc_diagnostic_summary_multichain_three_specifications.csv`; `data analysis/ppc/tables/observation_ppc_diagnostic_summary_multichain_three_specifications.tex` |
 
 For the specification-specific post-processing, main-article maps are saved
 under `postprocessing/figures/`, while supplementary tables and interval/FDR

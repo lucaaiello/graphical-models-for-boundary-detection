@@ -4,9 +4,10 @@ rm(list = ls())
 # =============================================================================
 # This script does not run MCMC. By default, it uses all 150,000 retained cold
 # posterior draws (25,000 from each of six chains) and generates one replicated
-# count dataset per draw for each of the Adjacency, Mean--Adjacency, and Mean
-# specifications. No single-chain manuscript workspace is read or accepted as
-# a fallback. Set SEER_MULTICHAIN_PPC_DRAWS to override the default.
+# count dataset per draw for each of the learned-adjacency, mean-adjusted
+# learned-adjacency, and mean-adjusted fixed-adjacency specifications. No
+# single-chain manuscript workspace is read or accepted as a fallback. Set
+# SEER_MULTICHAIN_PPC_DRAWS to override the default.
 #
 # Run from the repository root with:
 #   source("data analysis/posterior_predictive_checks_multichain.R")
@@ -336,7 +337,7 @@ pointwise_predictive_summary <- function(
     predictive_median = predictive_interval[, 2],
     predictive_lower_95 = predictive_interval[, 1],
     predictive_upper_95 = predictive_interval[, 3],
-    pointwise_95_coverage = observed >= predictive_interval[, 1] &
+    observed_within_pointwise_95 = observed >= predictive_interval[, 1] &
       observed <= predictive_interval[, 3],
     standardized_predictive_residual = ifelse(
       predictive_sd > 0, (observed - predictive_mean) / predictive_sd, NA_real_
@@ -535,6 +536,206 @@ pointwise_ppc_file <- file.path(
 write_csv(global_ppc, global_ppc_file)
 write_csv(pointwise_ppc, pointwise_ppc_file)
 
+# RESULT: main-manuscript table - global PPC summaries ------------------------
+# Rows are specifications within cancer blocks. Each diagnostic cell reports
+# the posterior predictive mean and its equal-tail 95% predictive interval.
+specification_labels <- vapply(specifications, `[[`, character(1L), "label")
+table_specification_labels <- vapply(
+  specifications, `[[`, character(1L), "table_label"
+)
+names(table_specification_labels) <- specification_labels
+
+format_global_ppc_cell <- function(x, diagnostic) {
+  if (diagnostic == "total") {
+    sprintf(
+      "%.0f [%.0f, %.0f]", x$predictive_mean,
+      x$predictive_lower_95, x$predictive_upper_95
+    )
+  } else {
+    sprintf(
+      "%.3f [%.3f, %.3f]", x$predictive_mean,
+      x$predictive_lower_95, x$predictive_upper_95
+    )
+  }
+}
+
+global_summary_main <- do.call(rbind, lapply(disease_names, function(cancer) {
+  do.call(rbind, lapply(specification_labels, function(specification) {
+    x <- global_ppc[
+      global_ppc$cancer == cancer &
+        global_ppc$specification == specification,
+    , drop = FALSE
+    ]
+    diagnostic_cell <- function(diagnostic) {
+      row <- x[x$diagnostic == diagnostic, , drop = FALSE]
+      if (nrow(row) != 1L) {
+        stopf("Missing global PPC row for %s, %s, %s.",
+              cancer, specification, diagnostic)
+      }
+      format_global_ppc_cell(row, diagnostic)
+    }
+    data.frame(
+      Cancer = cancer,
+      Specification = unname(table_specification_labels[specification]),
+      `Total burden` = diagnostic_cell("total"),
+      `SIR SD` = diagnostic_cell("sir_sd"),
+      `Moran's I` = diagnostic_cell("moran_i"),
+      `Local contrast` = diagnostic_cell("edge_log_sir_q95"),
+      check.names = FALSE
+    )
+  }))
+}))
+
+global_summary_main_csv <- file.path(
+  tables_dir, "global_ppc_summary_main_multichain_three_specifications.csv"
+)
+write_csv(global_summary_main, global_summary_main_csv)
+global_summary_main_rows <- sprintf(
+  "%s & %s & %s & %s & %s & %s \\\\",
+  global_summary_main$Cancer, global_summary_main$Specification,
+  global_summary_main[["Total burden"]], global_summary_main[["SIR SD"]],
+  global_summary_main[["Moran's I"]], global_summary_main[["Local contrast"]]
+)
+global_summary_main_tex <- file.path(
+  tables_dir, "global_ppc_summary_main_multichain_three_specifications.tex"
+)
+write_text(c(
+  "\\begin{table}[H]", "\\centering", "\\scriptsize",
+  paste0(
+    "\\caption{Global posterior predictive summaries by cancer and model ",
+    "specification. Each cell reports the posterior predictive mean followed ",
+    "by the 95\\% equal-tail predictive interval in brackets, based on ",
+    "150,000 retained posterior draws.}"
+  ),
+  "\\label{tab:seer_ppc_global}", "\\resizebox{\\textwidth}{!}{%",
+  "\\begin{tabular}{llcccc}", "\\hline",
+  paste0(
+    "Cancer & Specification & Total burden & SIR SD & Moran's $I$ & ",
+    "Local contrast \\\\"
+  ),
+  "\\hline", global_summary_main_rows, "\\hline", "\\end{tabular}",
+  "}", "\\end{table}"
+), global_summary_main_tex)
+
+# RESULT: Supplementary Table S23 - observation-level PPC audit --------------
+# This compact table aggregates the pointwise quantities already computed by
+# pointwise_predictive_summary(). If an extreme is tied, report the first row
+# after ordering by the fixed cancer order above and then county name.
+select_deterministic_extreme <- function(x, values, decreasing = FALSE) {
+  eligible <- which(is.finite(values))
+  if (!length(eligible)) {
+    stop("No finite observation-level diagnostic values.", call. = FALSE)
+  }
+  target <- if (decreasing) {
+    max(values[eligible])
+  } else {
+    min(values[eligible])
+  }
+  tied <- eligible[values[eligible] == target]
+  cancer_order <- match(x$cancer[tied], disease_names)
+  tied[order(cancer_order, x$county[tied], na.last = TRUE)[[1L]]]
+}
+
+table_s23_threshold <- 0.02
+observation_diagnostic_summary <- do.call(rbind, lapply(
+  specification_labels, function(specification) {
+    x <- pointwise_ppc[
+      pointwise_ppc$specification == specification,
+    , drop = FALSE
+    ]
+    expected_rows <- n_counties * n_diseases
+    if (nrow(x) != expected_rows) {
+      stopf(
+        "Expected %d observation-level PPC rows for %s; found %d.",
+        expected_rows, specification, nrow(x)
+      )
+    }
+    min_index <- select_deterministic_extreme(
+      x, x$two_sided_mid_tail_probability
+    )
+    max_index <- select_deterministic_extreme(
+      x, abs(x$standardized_predictive_residual), decreasing = TRUE
+    )
+    data.frame(
+      Specification = unname(table_specification_labels[specification]),
+      `Minimum two-sided predictive mid-p value` =
+        x$two_sided_mid_tail_probability[[min_index]],
+      `Minimum mid-p cancer` = x$cancer[[min_index]],
+      `Minimum mid-p county` = x$county[[min_index]],
+      `Number with mid-p below 0.02` = sum(
+        x$two_sided_mid_tail_probability < table_s23_threshold,
+        na.rm = TRUE
+      ),
+      `Maximum absolute standardized predictive residual` =
+        abs(x$standardized_predictive_residual[[max_index]]),
+      `Maximum residual cancer` = x$cancer[[max_index]],
+      `Maximum residual county` = x$county[[max_index]],
+      `Number within pointwise 95 percent interval` = sum(
+        x$observed_within_pointwise_95, na.rm = TRUE
+      ),
+      `Total observations` = nrow(x),
+      `Proportion within pointwise 95 percent interval` = mean(
+        x$observed_within_pointwise_95, na.rm = TRUE
+      ),
+      check.names = FALSE
+    )
+  }
+))
+
+observation_diagnostic_summary_csv <- file.path(
+  tables_dir,
+  "observation_ppc_diagnostic_summary_multichain_three_specifications.csv"
+)
+write_csv(
+  observation_diagnostic_summary, observation_diagnostic_summary_csv
+)
+
+observation_diagnostic_summary_rows <- sprintf(
+  paste0(
+    "%s & %.3f & %s, %s & %.2f & %s, %s & %d/%d \\\\"
+  ),
+  observation_diagnostic_summary$Specification,
+  observation_diagnostic_summary[[
+    "Minimum two-sided predictive mid-p value"
+  ]],
+  observation_diagnostic_summary[["Minimum mid-p cancer"]],
+  observation_diagnostic_summary[["Minimum mid-p county"]],
+  observation_diagnostic_summary[[
+    "Maximum absolute standardized predictive residual"
+  ]],
+  observation_diagnostic_summary[["Maximum residual cancer"]],
+  observation_diagnostic_summary[["Maximum residual county"]],
+  observation_diagnostic_summary[[
+    "Number within pointwise 95 percent interval"
+  ]],
+  observation_diagnostic_summary[["Total observations"]]
+)
+observation_diagnostic_summary_tex <- file.path(
+  tables_dir,
+  "observation_ppc_diagnostic_summary_multichain_three_specifications.tex"
+)
+write_text(c(
+  "\\begin{table}[!ht]", "\\centering", "\\scriptsize",
+  paste0(
+    "\\caption{Observation-level posterior predictive diagnostic summary ",
+    "across the 232 county--cancer observations under each specification. ",
+    "Locations identify the observations attaining the minimum two-sided ",
+    "predictive mid-$p$ value and maximum absolute standardized predictive ",
+    "residual. In the final column, PI denotes posterior predictive interval, ",
+    "and the entry reports the number of observed counts within their ",
+    "pointwise equal-tail 95\\% intervals out of 232. Ties are resolved by ",
+    "cancer order and then alphabetical county order.}"
+  ),
+  "\\label{tab:observation_ppc}", "\\resizebox{\\textwidth}{!}{%",
+  "\\begin{tabular}{lrc||rc||c}", "\\hline",
+  paste0(
+    "Specification & Min. $p_{\\mathrm{mid},2}$ & Cancer, county & ",
+    "Max. $|r_{id}|$ & Cancer, county & Within 95\\% PI \\\\"
+  ),
+  "\\hline", observation_diagnostic_summary_rows, "\\hline",
+  "\\end{tabular}", "}", "\\end{table}"
+), observation_diagnostic_summary_tex)
+
 global_exceptions <- global_ppc[!global_ppc$observed_within_95,]
 if (nrow(global_exceptions)) {
   global_exceptions$direction <- ifelse(
@@ -547,72 +748,6 @@ global_exceptions_file <- file.path(
   tables_dir, "global_ppc_exceptions_multichain_three_specifications.csv"
 )
 write_csv(global_exceptions, global_exceptions_file)
-
-# RESULT: Supplementary Table S23 - observation-level PPC summary -------------
-specification_labels <- vapply(specifications, `[[`, character(1L), "label")
-table_specification_labels <- vapply(
-  specifications, `[[`, character(1L), "table_label"
-)
-names(table_specification_labels) <- specification_labels
-observation_summary <- do.call(rbind, lapply(
-  specification_labels, function(specification) {
-    x <- pointwise_ppc[pointwise_ppc$specification == specification,]
-    data.frame(
-      Specification = unname(table_specification_labels[specification]),
-      Observed = mean(x$observed_count),
-      Predicted = mean(x$predictive_mean),
-      Lower = mean(x$predictive_lower_95),
-      Upper = mean(x$predictive_upper_95),
-      Coverage = mean(x$pointwise_95_coverage),
-      `Low support` = sum(x$low_predictive_support),
-      `Max abs standardized residual` = max(
-        abs(x$standardized_predictive_residual), na.rm = TRUE
-      ),
-      check.names = FALSE
-    )
-  }
-))
-observation_summary_csv <- file.path(
-  tables_dir,
-  "observation_ppc_summary_multichain_three_specifications.csv"
-)
-write_csv(observation_summary, observation_summary_csv)
-summary_rows <- sprintf(
-  "%s & %.1f & %.1f & %.1f & %.1f & %.3f & %d & %.2f \\\\",
-  observation_summary$Specification, observation_summary$Observed,
-  observation_summary$Predicted, observation_summary$Lower,
-  observation_summary$Upper, observation_summary$Coverage,
-  observation_summary[["Low support"]],
-  observation_summary[["Max abs standardized residual"]]
-)
-observation_summary_tex <- file.path(
-  tables_dir,
-  "observation_ppc_summary_multichain_three_specifications.tex"
-)
-write_text(c(
-  "\\begin{table}[!ht]", "\\centering", "\\small",
-  paste0(
-    "\\caption{Observation-level posterior predictive summaries from ",
-    "150,000 retained cold-posterior draws pooled across six adaptive-",
-    "tempering runs per specification. Observed counts, predictive means, ",
-    "and predictive limits are averages over the 232 county--cancer ",
-    "observations. ``Coverage'' is the mean pointwise coverage indicator, ",
-    "``Low support'' is the number of observations with ",
-    "$p_{\\mathrm{mid},2}<", unusual_threshold,
-    "$, and Max. $|r_{id}|$ is the largest absolute ",
-    "standardized posterior predictive residual.}"
-  ),
-  "\\label{tab:observation_ppc}", "\\resizebox{\\textwidth}{!}{%",
-  "\\begin{tabular}{lrrrrrrr}",
-  "\\hline",
-  paste0(
-    "Specification & Mean observed & Mean predicted & Mean lower & Mean upper & ",
-    "Coverage & Low support & Max. $|r_{id}|$ \\\\"
-  ),
-  "\\hline", summary_rows, "\\hline", "\\end{tabular}",
-  "}",
-  "\\end{table}"
-), observation_summary_tex)
 
 # DIAGNOSTIC OUTPUT: low-predictive-support observations (not numbered) -------
 unusual <- pointwise_ppc[pointwise_ppc$low_predictive_support,]
@@ -630,7 +765,7 @@ unusual_output <- data.frame(
   `Predictive lower 95` = unusual$predictive_lower_95,
   `Predictive upper 95` = unusual$predictive_upper_95,
   `Standardized residual` = unusual$standardized_predictive_residual,
-  `Mid-tail probability` = unusual$two_sided_mid_tail_probability,
+  `Predictive mid-p value` = unusual$two_sided_mid_tail_probability,
   check.names = FALSE
 )
 unusual_csv <- file.path(
@@ -648,7 +783,7 @@ if (nrow(unusual_output)) {
     unusual_output[["Predictive lower 95"]],
     unusual_output[["Predictive upper 95"]],
     unusual_output[["Standardized residual"]],
-    unusual_output[["Mid-tail probability"]]
+    unusual_output[["Predictive mid-p value"]]
   )
 } else {
   unusual_rows <- paste0(
@@ -664,14 +799,14 @@ write_text(c(
   "\\begin{table}[!ht]", "\\centering", "\\small",
   paste0(
     "\\caption{County--cancer observations with two-sided predictive ",
-    "mid-tail probability below $", unusual_threshold, "$ in the pooled ",
+    "mid-$p$ value below $", unusual_threshold, "$ in the pooled ",
     "six-chain posterior predictive analysis.}"
   ),
   "\\label{tab:unusual_observation_ppc}",
   "\\begin{tabular}{lllrrrcrr}", "\\hline",
   paste0(
     "Specification & County & Cancer & Observed & Pred. mean & Pred. median & ",
-    "95\\% predictive interval & Std. residual & Mid-tail $p$ \\\\"
+    "95\\% predictive interval & Std. residual & Predictive mid-$p$ \\\\"
   ),
   "\\hline", unusual_rows, "\\hline", "\\end{tabular}", "\\end{table}"
 ), unusual_tex)
@@ -708,14 +843,7 @@ global_ppc_plot <- ggplot2::ggplot(
     name = NULL, values = c("Predictive median" = 16, "Observed" = 4)
   ) +
   ggplot2::guides(color = "none") +
-  ggplot2::labs(
-    x = "Diagnostic value", y = NULL,
-    caption = paste(
-      "Lines show 95% posterior predictive intervals.",
-      "The local contrast is the 95th percentile of absolute neighboring",
-      "stabilized log-SIR differences."
-    )
-  ) +
+  ggplot2::labs(x = "Diagnostic value", y = NULL) +
   ggplot2::theme_bw(base_size = 10) +
   ggplot2::theme(
     strip.text = ggplot2::element_text(face = "bold", size = 8),
@@ -786,8 +914,9 @@ observed_vs_fitted_plot <- ggplot2::ggplot(
   ) +
   ggplot2::scale_color_manual(
     values = c(`FALSE` = "#2166AC", `TRUE` = "#B2182B"),
-    labels = c(`FALSE` = "Other", `TRUE` = paste0(
-      "Mid-tail p < ", unusual_threshold
+    labels = c(`FALSE` = "Posterior predictive mean and 95% interval",
+               `TRUE` = paste0(
+      "Predictive mid-p < ", unusual_threshold
     )), name = NULL
   ) +
   ggplot2::scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 17),
@@ -822,7 +951,9 @@ write_csv(chain_metadata, metadata_file)
 
 artifact_paths <- c(
   global_ppc_file, pointwise_ppc_file, global_exceptions_file,
-  observation_summary_csv, observation_summary_tex, unusual_csv, unusual_tex,
+  global_summary_main_csv, global_summary_main_tex,
+  observation_diagnostic_summary_csv, observation_diagnostic_summary_tex,
+  unusual_csv, unusual_tex,
   global_ppc_pdf, global_ppc_png, observed_vs_fitted_pdf,
   observed_vs_fitted_png, selected_rows_file, metadata_file
 )
@@ -849,7 +980,7 @@ saveRDS(list(
   unusual_threshold = unusual_threshold,
   global_ppc = global_ppc,
   pointwise_ppc = pointwise_ppc,
-  observation_summary = observation_summary,
+  observation_diagnostic_summary = observation_diagnostic_summary,
   unusual_observations = unusual_output,
   fitted_risk_means = lapply(ppc_results, `[[`, "fitted_risk_mean"),
   selected_draws = selected_rows,
@@ -861,4 +992,6 @@ cat("\nPosterior predictive checks complete.\n")
 cat("Global checks inside 95% intervals:",
     sum(global_ppc$observed_within_95), "of", nrow(global_ppc), "\n")
 cat("Low-support county-cancer checks:", nrow(unusual_output), "\n")
+cat("Supplementary Table S23 rows:",
+    nrow(observation_diagnostic_summary), "\n")
 cat("Artifacts:", normalizePath(output_dir, winslash = "/"), "\n")

@@ -710,11 +710,7 @@ boundary_map_plot <- ggplot2::ggplot() +
       "Mean\u2013adjusted fixed\u2013adjacency",
       sep = "\n"
     ),
-    color = "Pooled FDR boundary class",
-    caption = paste(
-      "Both models use the same covariate-adjusted mean;",
-      "only adjacency learning differs."
-    )
+    color = "Pooled FDR boundary class"
   ) +
   ggplot2::theme_void(base_size = 12) +
   ggplot2::theme(
