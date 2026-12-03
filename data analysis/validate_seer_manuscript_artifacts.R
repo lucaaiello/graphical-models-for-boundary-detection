@@ -7,9 +7,10 @@ if (!all(file.exists(c("README.md", "data analysis")))) {
   stop("Run this script from the repository root.", call. = FALSE)
 }
 
-tempering_root <- file.path(
-  "data analysis", "multiple_chains_tempering_output"
+tempering_root <- Sys.getenv(
+  "SEER_MULTICHAIN_INPUT_ROOT", unset = file.path("data analysis", "multiple_chains_tempering_output")
 )
+tempering_mode <- Sys.getenv("SEER_MULTICHAIN_RUN_MODE", unset = "seer_full")
 validation_dir <- file.path("data analysis", "validation")
 sensitivity_dir <- file.path("data analysis", "sensitivity")
 ppc_dir <- file.path("data analysis", "ppc")
@@ -44,14 +45,14 @@ artifact_row <- function(
 
 postprocessing_dir <- function(specification) {
   file.path(
-    tempering_root, specification, "hotter_final", "postprocessing"
+    tempering_root, specification, tempering_mode, "postprocessing"
   )
 }
 
 specification_artifacts <- function(specification, table_number) {
   root <- postprocessing_dir(specification)
   final_run_exists <- dir.exists(file.path(
-    tempering_root, specification, "hotter_final"
+    tempering_root, specification, tempering_mode
   ))
   required_now <- specification == "adj" || final_run_exists
   posterior_covariance_file <- if (specification == "mean") {
@@ -185,10 +186,21 @@ specification_artifacts <- function(specification, table_number) {
       "source_data", required_now
     )
   )
+  split_dependence_stems <- c("posterior_summary_covariance", "posterior_summary_correlation")
+  legacy_dependence_stem <- "posterior_summary_dependence"
+  diagnostics_path <- function(stems) {
+    file.path(root, "diagnostics", paste0(stems, "_", specification, ".csv"))
+  }
+  dependence_stems <- if (file.exists(diagnostics_path(legacy_dependence_stem)) &&
+                          !any(file.exists(diagnostics_path(split_dependence_stems)))) {
+    legacy_dependence_stem
+  } else {
+    split_dependence_stems
+  }
   numerical_source_stems <- c(
     "diagnostic_overview",
     "posterior_summary_core",
-    "posterior_summary_dependence",
+    dependence_stems,
     "pooled_boundary_counts",
     "pooled_random_effect_means",
     "pooled_shared_boundary_counts",
@@ -202,7 +214,7 @@ specification_artifacts <- function(specification, table_number) {
       artifact_row(
         paste0(stem, "_", specification),
         "table_source", specification,
-        file.path(root, "diagnostics", paste0(stem, "_", specification, ".csv")),
+        diagnostics_path(stem),
         NA_character_, "postprocess_multiple_chains_tempering.R",
         "source_data", required_now
       )

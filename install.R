@@ -36,6 +36,7 @@ cran_packages <- c(
   "RColorBrewer",
   "Rcpp",
   "RcppArmadillo",
+  "RcppEigen",
   "readr",
   "rmapshaper",
   "scales",

@@ -12,7 +12,7 @@ rm(list = ls())
 #
 # Inputs are located automatically under:
 #   data analysis/multiple_chains_tempering_output/
-#     <specification>/hotter_final/postprocessing/
+#     <specification>/seer_full/postprocessing/
 #   data analysis/multiple_chains_output/
 #     <specification>/production/postprocessing/
 #
@@ -32,7 +32,7 @@ non_tempered_root <- Sys.getenv(
   unset = file.path("data analysis", "multiple_chains_output")
 )
 tempering_mode <- Sys.getenv(
-  "SEER_SAMPLER_SENSITIVITY_TEMPERING_MODE", unset = "hotter_final"
+  "SEER_SAMPLER_SENSITIVITY_TEMPERING_MODE", unset = "seer_full"
 )
 non_tempered_mode <- Sys.getenv(
   "SEER_SAMPLER_SENSITIVITY_NON_TEMPERED_MODE", unset = "production"
@@ -167,7 +167,9 @@ quantity_labels <- c(
   "Core parameters" = "Core parameters",
   "Centered regression coefficients" = "Centered regression",
   "Raw covariance-factor coordinates" = "Raw covariance coordinates",
-  "Disease covariance and correlation" = "Covariance/correlation",
+  "Disease covariance and correlation" = "Covariance/correlation (legacy)",
+  "Disease covariance entries" = "Covariance entries",
+  "Disease correlations" = "Disease correlations",
   "Adjacency cardinality" = "Adjacency cardinality",
   "Draw-level boundary counts" = "Boundary count",
   "Centered spatial effects" = "Centered spatial effects",
@@ -184,11 +186,24 @@ read_diagnostic_overview <- function(path, specification, workflow) {
     stopf("%s is missing diagnostic columns: %s", path,
           paste(missing, collapse = ", "))
   }
-  order <- match(names(quantity_labels), result$group)
+  legacy_dependence_group <- "Disease covariance and correlation"
+  split_dependence_groups <- c("Disease covariance entries", "Disease correlations")
+  expected_groups <- setdiff(
+    names(quantity_labels),
+    if (any(split_dependence_groups %in% result$group)) {
+      legacy_dependence_group
+    } else {
+      split_dependence_groups
+    }
+  )
+  order <- match(expected_groups, result$group)
   if (anyNA(order)) {
     stopf("%s does not contain every required diagnostic group.", path)
   }
   result <- result[order, diagnostic_columns, drop = FALSE]
+  legacy_dependence <- result$group == legacy_dependence_group
+  result$max_mcse_mean[legacy_dependence] <- NA_real_
+  result$max_relative_mcse_mean[legacy_dependence] <- NA_real_
   # Mean uses a fixed geographic adjacency matrix. Its adjacency cardinality
   # is therefore constant by construction, so Rhat and ESS are not defined and
   # should not appear as infinite diagnostic values in the comparison table.
@@ -441,7 +456,8 @@ convergence_tex_rows <- vapply(seq_len(nrow(convergence_comparison)), function(i
     sprintf("%.1f", x$min_bulk_ess), " & ",
     sprintf("%.1f", x$median_bulk_ess), " & ",
     sprintf("%.1f", x$min_tail_ess), " & ",
-    sprintf("%.3f", x$max_relative_mcse_mean), " \\\\"
+    if (is.na(x$max_relative_mcse_mean)) "--" else sprintf("%.3f", x$max_relative_mcse_mean),
+    " \\\\"
   )
 }, character(1L))
 convergence_tex <- write_tex(

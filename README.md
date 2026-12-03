@@ -13,18 +13,17 @@ The supported workflows are:
 - [`Simulation experiments/`](<Simulation experiments/>): all simulation
   experiments reported in Supplementary Section S5.
 
-Generated MCMC draws, checkpoints, logs, tables, figures, and diagnostics are
-not committed to Git. The scripts create their output directories when needed
-and save all reported artifacts in named files.
+The revision's code, inputs, and documentation are organized in the existing
+GitHub project folders. The supplementary ZIP is exported from the matching
+GitHub revision. Both contain source, inputs, and documentation. Saved draws,
+checkpoints, fitted objects, logs, generated tables, and figures are created
+by the workflows. Retained analyses from the preceding revision are reproduced
+using their original settings and seeds, as identified in the simulation design.
 
 ## 1. Installation
 
-Clone the repository and run all commands from its root directory:
-
-```sh
-git clone https://github.com/lucaaiello/graphical-models-for-boundary-detection.git
-cd graphical-models-for-boundary-detection
-```
+Run all commands from the root of the extracted supplementary ZIP or the
+matching GitHub checkout.
 
 In RStudio, the same root directory can be opened through
 `graphical-models-for-boundary-detection.Rproj`.
@@ -40,8 +39,9 @@ working C/C++ toolchain: Rtools on Windows, the Xcode command-line tools on
 macOS, or the corresponding system compiler toolchain on Linux. The C++
 samplers use `RcppArmadillo`. Spatial data manipulation and plotting use `sf`.
 
-The reference results were generated on 64-bit Windows 11 with R 4.4.1 and
-six parallel workers. Recorded core package versions include Rcpp 1.0.12,
+The revised SEER fits were generated on a Linux cluster with R 4.6.1
+and six parallel workers. The earlier Windows 11/R 4.4.1 environment used
+core package versions including Rcpp 1.0.12,
 RcppArmadillo 15.2.3-1, Matrix 1.7-0, sf 1.0-21, spdep 1.3-13, and posterior
 1.6.1. `install.R` installs missing packages from CRAN; package versions are
 not pinned by a lockfile. Each new simulation run records `sessionInfo()` in
@@ -61,11 +61,11 @@ data analysis/
   data/                                  committed SEER inputs
   exploratory_figures_seer.R            main Figures 1--3 and Figure S7
   disease_graph_schematics.R             main Figure 4
+  run_seer.R                            production SEER entry point
   main_multiple_chains_tempering.R       reported adaptive-tempering fits
-  sampler_multiple_chains_tempering.cpp
+  sampler_seer_gibbs.cpp                 production C++ sampler
   postprocess_multiple_chains_tempering.R
   main_multiple_chains.R                 non-tempered sampler comparison
-  sampler_multiple_chains.cpp
   postprocess_multiple_chains.R
   sensitivity_analysis_multichain.R      three-specification sensitivity
   posterior_predictive_checks_multichain.R
@@ -73,9 +73,9 @@ data analysis/
   validate_seer_manuscript_artifacts.R
 
 Simulation experiments/
-  common/                                shared simulation implementation
-  MCAR comparison/
-  Misspecified model/
+  common/                                shared samplers and frozen county design
+  MCAR comparison/                       CAR fits and directed timing benchmark
+  Misspecified model/                    main simulation fits and assessment
   Lee Mitchell comparison/
   Multivariate Li comparison/
 ```
@@ -104,6 +104,9 @@ The committed files under `data analysis/data/` are:
 - `insurance.csv`, `race.csv`, and `sex.csv`: variables used in exploratory
   data preparation.
 
+The [data dictionary](<data analysis/data/DATA_DICTIONARY.md>) defines the
+columns and units in these files.
+
 All paths in the SEER scripts are relative to the repository root; no
 machine-specific `setwd()` call is required.
 
@@ -128,6 +131,9 @@ data analysis/exploratory_figures/
 ```
 
 The named county map is also saved as a PNG for Supplementary Figure S7.
+The scripts regenerate the county-level values and maps for Figures 1 and 3
+with standalone panel dimensions. Figure 4 redraws the three disease graphs
+in a single file. The article uses the original panel layouts for those figures.
 
 ### 3.3 Reported adaptive-tempering fits
 
@@ -140,37 +146,32 @@ between-disease graph. Their official names and internal command values are:
 | Mean–adjusted learned–adjacency | `meanadj` | Cancer-specific intercepts and slopes for the three covariates | Learned using the same covariates |
 | Mean–adjusted fixed–adjacency | `mean` | The same covariate-adjusted mean as `meanadj` | Fixed geographic adjacency |
 
-For each specification, the reported workflow runs six independently
-initialized adaptive-tempering ladders. Each ladder uses 16 inverse
-temperatures ranging from 1 to 0.01, 50,000 warm-up sweeps, and 250,000
-post-warm-up sweeps. Retaining every tenth cold-posterior sweep gives 25,000
-draws per ladder and 150,000 pooled draws per specification. Proposal scales,
-proposal covariances, and intermediate temperatures are adapted during
-warm-up and then frozen before posterior sampling.
+For each specification, the reported workflow uses the covariance prior
+`IW_4(6, 0.2 I_4)` and the scalar Gibbs update for latent Gaussian
+coordinates. It runs six independent ladders of 16 replicas, spanning
+inverse temperatures from 1 to 0.01. Each replica runs 50,000 warm-up sweeps
+and 1,000,000 sampling sweeps. Keeping every tenth cold draw yields 100,000
+draws per ladder and 600,000 pooled draws per specification. Proposal
+parameters and intermediate temperatures are adapted during warm-up and
+held fixed during sampling.
 
-Run one specification at a time. For Learned–adjacency:
+Run each specification from the repository root.
 
-```r
-Sys.setenv(
-  MCMC_TEMPERING_SPECIFICATION = "adj",
-  MCMC_TEMPERING_MODE = "hotter_final",
-  MCMC_TEMPERING_N_TEMPERATURES = "16",
-  MCMC_TEMPERING_BETA_HOT = "0.01",
-  MCMC_TEMPERING_ENDPOINT_STRATEGY = "fixed",
-  MCMC_TEMPERING_REUSE = "true"
-)
-source("data analysis/main_multiple_chains_tempering.R")
-source("data analysis/postprocess_multiple_chains_tempering.R")
+```sh
+Rscript "data analysis/run_seer.R" tempered adj
+Rscript "data analysis/run_seer.R" tempered meanadj
+Rscript "data analysis/run_seer.R" tempered mean
 ```
 
-Repeat after changing only `MCMC_TEMPERING_SPECIFICATION` to `meanadj` and
-then `mean`. Each run writes to:
+Append `smoke` to check compilation and the data setup with a short run.
+The full workflow fits the model and post-processes the saved cold draws.
+Each run writes to:
 
 ```text
 data analysis/multiple_chains_tempering_output/
-  <specification>/hotter_final/
-    ladders/          completed ladder files
-    checkpoints/      restart checkpoints
+  <specification>/seer_full/
+    ladders/          completed ladder files and diagnostics
+    checkpoints/      warm-up snapshots and sampling chunks
     diagnostics/      run status and tempering diagnostics
     postprocessing/
       diagnostics/    R-hat, ESS, MCSE, and related summaries
@@ -178,10 +179,11 @@ data analysis/multiple_chains_tempering_output/
       supplement/     posterior tables and figures used in the supplement
 ```
 
-With `MCMC_TEMPERING_REUSE="true"`, compatible completed ladders are reused.
-The driver does not silently reuse a ladder whose stored specification,
-settings, seed, or initialization metadata are incompatible. After fitting,
-check:
+With `MCMC_TEMPERING_REUSE=true` (the default), matching completed ladders
+are reused. To regenerate derived outputs only, set
+`MCMC_TEMPERING_POSTPROCESS_SPECIFICATION` to the specification and run
+`Rscript "data analysis/postprocess_multiple_chains_tempering.R"`.
+After fitting, check:
 
 ```text
 diagnostics/ladder_run_status_<specification>.csv
@@ -194,31 +196,22 @@ artifact should be marked `available`.
 
 ### 3.4 Independent non-tempered fits
 
-The sampler-sensitivity analysis also fits each specification with six
-independently initialized, non-tempered chains using the same overdispersed
-initialization regimes. Each chain uses 300,000 warm-up iterations and 500,000
-sampling iterations, retaining every tenth draw for 50,000 retained draws per
-chain.
+The sampler-sensitivity analysis uses the same prior and scalar Gibbs
+update at inverse temperature 1. Each specification has six independent
+chains with 50,000 warm-up sweeps and 1,000,000 sampling sweeps, retaining
+100,000 draws per chain.
 
-For Learned–adjacency:
-
-```r
-Sys.setenv(
-  MCMC_MULTICHAIN_SPECIFICATION = "adj",
-  MCMC_MULTICHAIN_MODE = "production"
-)
-source("data analysis/main_multiple_chains.R")
-source("data analysis/postprocess_multiple_chains.R")
+```sh
+Rscript "data analysis/run_seer.R" non_tempered adj
+Rscript "data analysis/run_seer.R" non_tempered meanadj
+Rscript "data analysis/run_seer.R" non_tempered mean
 ```
 
-Repeat for `meanadj` and `mean`. Outputs are selected and written
-automatically under:
-
-```text
-data analysis/multiple_chains_output/<specification>/production/
-```
-
-No output-directory argument is required by the post-processing wrapper.
+The full workflow writes to
+`data analysis/multiple_chains_output/<specification>/production/`.
+To regenerate just the derived outputs, set
+`MCMC_MULTICHAIN_POSTPROCESS_SPECIFICATION` and run
+`Rscript "data analysis/postprocess_multiple_chains.R"`.
 
 ### 3.5 Cross-specification analyses and validation
 
@@ -231,7 +224,7 @@ source("data analysis/posterior_predictive_checks_multichain.R")
 
 The sensitivity analysis writes named tables, figures, diagnostics, and an
 artifact manifest under `data analysis/sensitivity/`. The posterior predictive
-script uses all 150,000 retained cold-posterior draws per specification by
+script uses all 600,000 retained cold-posterior draws per specification by
 default and writes its outputs and manifest under `data analysis/ppc/`.
 
 After the adaptive-tempering and non-tempered fits have both been
@@ -260,7 +253,23 @@ data analysis/validation/seer_manuscript_artifact_manifest.csv
 The validator is a final audit; it does not fit a model or regenerate a
 missing artifact.
 
-### 3.6 SEER artifact index
+### 3.6 Monte Carlo precision reported in the text
+
+For the primary fit, use the CSV files under
+`data analysis/multiple_chains_tempering_output/adj/seer_full/postprocessing/diagnostics/`.
+The centered spatial effects are in `rhat_ess_mcse_centered_phi_adj.csv`
+and the fitted log-risks are in `rhat_ess_mcse_log_risk_adj.csv`.
+In each file, count the rows with `relative_mcse_mean` at or below
+0.05 and 0.10 and take the median and maximum of that column to reproduce
+the precision summaries in Section S7.4. The file
+`boundary_cutoff_mcse_adj.csv` contains the 20 disease-specific edges nearest
+the pooled FDR cutoff for each of the four cancers. It supplies the relative
+MCSE median and maximum and the largest absolute MCSE from `mcse_mean`.
+Use `diagnostic_overview_adj.csv` for the R-hat and bulk ESS values in
+Section 5. The earlier diagnostics quoted in the reply letter are historical
+values from the preceding submission.
+
+### 3.7 SEER artifact index
 
 | Manuscript artifact | Producing script | Generated file or family |
 |---|---|---|
@@ -285,143 +294,21 @@ example, `.csv` and `.tex`, or `.pdf` and `.png`) where both are produced.
 
 ## 4. Simulation experiments
 
-Each simulated dataset is fitted with one serial MCMC chain. Parallelization
-is across independent simulation replications, not across chains: six
-Windows-compatible PSOCK workers are used by default. Production runs use 100
-replications, 10,000 warm-up iterations, 10,000 retained draws, and thinning
-equal to one. All Metropolis proposal adaptation occurs during warm-up and is
-frozen before retained sampling.
-
-The defaults are equivalent to:
-
-```text
-SIMULATION_MODE=production
-SIMULATION_WORKERS=6
-SIMULATION_FORCE=false
-```
-
-Each completed fitting unit is saved separately as a compact replicate-level
-RDS file. When `SIMULATION_FORCE=false`, a driver reuses a completed file only
-when its stored source fingerprint, settings, and random seed match the
-requested run. Thus an interrupted experiment can be restarted without
-discarding compatible completed work.
-
-### 4.1 Required execution order
-
-Run the MCAR assessment before the misspecification assessment because the
-combined WAIC density plot in Figure S1 uses results from both experiments.
-
-#### MCAR comparison
-
-```sh
-Rscript "Simulation experiments/MCAR comparison/simulate_unstructured.R"
-Rscript "Simulation experiments/MCAR comparison/simulate_directed.R"
-Rscript "Simulation experiments/MCAR comparison/simulate_undirected.R"
-Rscript "Simulation experiments/MCAR comparison/assessment.R"
-```
-
-The assessment produces Tables S8, S9, and S11 and writes the MCAR WAIC source
-values used in Figure S1.
-
-#### Disease-graph misspecification
-
-```sh
-Rscript "Simulation experiments/Misspecified model/simulate_unstructured.R"
-Rscript "Simulation experiments/Misspecified model/simulate_directed.R"
-Rscript "Simulation experiments/Misspecified model/simulate_undirected.R"
-Rscript "Simulation experiments/Misspecified model/assessment.R"
-```
-
-For each generating graph, every dataset is generated once and then fitted
-sequentially with the unstructured, directed, and undirected disease-graph
-models. The assessment produces Tables S1--S7 and S10 and Figure S1.
-
-#### Lee--Mitchell comparison
-
-```sh
-Rscript "Simulation experiments/Lee Mitchell comparison/run_comparison.R"
-Rscript "Simulation experiments/Lee Mitchell comparison/assessment.R"
-```
-
-The assessment produces Tables S12 and S13.
-
-#### Multivariate Li comparison
-
-```sh
-Rscript "Simulation experiments/Multivariate Li comparison/Li_et_al_2015/run_comparison.R"
-Rscript "Simulation experiments/Multivariate Li comparison/Li_et_al_2015/assessment.R"
-Rscript "Simulation experiments/Multivariate Li comparison/Our method/run_comparison.R"
-Rscript "Simulation experiments/Multivariate Li comparison/Our method/assessment.R"
-```
-
-The assessments produce Tables S14 and S15 and the off-diagonal
-Cholesky-factor summaries reported in Section S5.4.
-
-### 4.2 Simulation outputs and completion checks
-
-Each experiment writes to its own automatically created `results/` directory.
-The directory contains replicate files, `run_status.csv`, `run_metadata.rds`,
-and the tables, figures, or diagnostics needed for that experiment. A
-production simulation stage is complete only when `run_status.csv` contains
-all 100 expected replications for every fitted model and every status is `ok`
-or `reused`. Run the corresponding `assessment.R` only after that check.
-
-The assessment scripts save the reported manuscript artifacts as well as:
-
-```text
-results/diagnostics/mcmc_diagnostics_by_replicate.csv
-results/diagnostics/mcmc_diagnostics_summary.csv
-results/diagnostics/metropolis_acceptance_summary.csv
-results/diagnostics/runtime_summary.csv
-```
-
-The complete production suite creates 1,600 compact replicate-level files:
-900 for disease-graph misspecification, 300 for the MCAR comparison, 200 for
-the Lee--Mitchell comparison, and 200 for the two multivariate Li workflows.
-
-### 4.3 Simulation artifact index
-
-| Manuscript artifact | Producing script | Generated file or family |
-|---|---|---|
-| Tables S1--S7 and S10; Figure S1 | `Misspecified model/assessment.R` | `table_S1_*`--`table_S7_*`, `table_S10_*`, `figure_S1_waic_densities_dagar_and_mcar.pdf` |
-| Tables S8, S9, and S11 | `MCAR comparison/assessment.R` | `table_S8_*`, `table_S9_*`, `table_S11_*` |
-| Tables S12--S13 | `Lee Mitchell comparison/assessment.R` | `table_S12_*`, `table_S13_*` |
-| Table S14 | `Multivariate Li comparison/Li_et_al_2015/assessment.R` | `table_S14_proposed_dgp_independent_car_fit.*` |
-| Table S15 and Section S5.4 Cholesky summaries | `Multivariate Li comparison/Our method/assessment.R` | `table_S15_independent_car_dgp_proposed_fit.*`, `section_S5_4_relative_offdiagonal_A_magnitudes.*` |
+See the [r3 simulation reproducibility guide](<Simulation experiments/README.md>)
+for the full design, fit and assessment commands, and output index. The
+workflow regenerates all 16 performance settings and the paired DAGAR–CAR
+timing comparison from the recorded seeds and frozen county design.
 
 ## 5. Reference runtimes, storage, and restart behavior
 
-Runtimes are machine-, compiler-, and memory-dependent. The following values
-are empirical wall-clock times from the reference Windows 11/R 4.4.1 runs with
-six workers and are intended for planning, not as performance guarantees.
+Runtimes depend on the machine, compiler, and available memory. The revised
+SEER workflows use four times as many retained cold draws as the earlier
+tempered fits. Reserve space for six cold-draw files per specification, along
+with checkpoints and post-processing outputs. The primary adaptive-tempering
+fit alone stores about 3.2 GiB in its six cold-chain files.
 
-| Workflow | Approximate production time |
-|---|---:|
-| Adaptive tempering: Learned–adjacency | 16.8 hours |
-| Adaptive tempering: Mean–adjusted learned–adjacency | 16.2 hours |
-| Adaptive tempering: Mean–adjusted fixed–adjacency | 13.9 hours |
-| All three adaptive-tempering specifications, run sequentially | 47 hours |
-| Non-tempered Learned–adjacency | 1.7 hours |
-| Non-tempered Mean–adjusted learned–adjacency | 1.7 hours |
-| Non-tempered Mean–adjusted fixed–adjacency | 1.3 hours |
-| All three non-tempered specifications, run sequentially | 4.7 hours |
-| MCAR unstructured driver | 0.5 hour |
-| MCAR directed driver | 7.6 hours |
-| MCAR undirected driver | 0.5 hour |
-| Each misspecified-model driver | 9--10 hours |
-| Lee--Mitchell comparison | about 20 minutes |
-| Multivariate Li independent-CAR workflow | about 20 minutes |
-| Multivariate Li proposed-model workflow | about 40 minutes |
-| Complete simulation suite, run sequentially | about 37 hours |
-
-Post-processing and assessment usually require seconds to a few minutes.
-
-The three adaptive-tempering result directories require approximately 6.8
-GiB in total, and the three non-tempered result directories approximately 9.1
-GiB. Allow at least 20 GiB of free disk space before reproducing all SEER
-workflows. The 1,600 compact simulation replicate files occupy approximately
-32 MB in the reference run; the complete generated simulation output tree,
-including tables, figures, and diagnostics, occupies approximately 87 MB.
+The simulation guide describes how to regenerate the paired timing
+measurements. Elapsed times will vary with the hardware and software.
 
 For memory safety, run only one six-worker SEER specification at a time. Both
 SEER and simulation drivers save computational units independently and reuse
@@ -436,7 +323,7 @@ Before comparing regenerated output with the manuscript:
 1. confirm that the scripts were launched from the repository root and that
    the C++ toolchain compiled the samplers successfully;
 2. check every SEER ladder/chain status file and every simulation
-   `run_status.csv` for the expected number of `ok` or `reused` units;
+   `run_status.csv` for the expected number of `ok`, `completed`, or `reused` units;
 3. run the relevant post-processing or assessment script only after its input
    fits are complete;
 4. inspect the generated artifact manifests and post-processing summaries;

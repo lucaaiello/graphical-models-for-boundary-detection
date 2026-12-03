@@ -69,7 +69,7 @@ if (!tempering_specification %in% c("adj", "meanadj", "mean")) {
 tempering_mode <- Sys.getenv(
   "MCMC_TEMPERING_POSTPROCESS_MODE",
   unset = Sys.getenv(
-    "MCMC_TEMPERING_MODE", unset = "hotter_final"
+    "MCMC_TEMPERING_MODE", unset = "seer_full"
   )
 )
 tempering_output_root <- Sys.getenv(
@@ -93,7 +93,8 @@ non_tempered_mode <- Sys.getenv(
   "MCMC_MULTICHAIN_POSTPROCESS_MODE",
   unset = Sys.getenv("MCMC_MULTICHAIN_MODE", unset = "production")
 )
-if (!non_tempered_mode %in% c("smoke", "quick", "pilot", "production")) {
+if (!is_tempering_workflow &&
+    !non_tempered_mode %in% c("smoke", "quick", "pilot", "production")) {
   stop(
     "The non-tempered mode must be 'smoke', 'quick', 'pilot', or 'production'.",
     call. = FALSE
@@ -113,6 +114,8 @@ requested_mode <- if (is_tempering_workflow) {
 } else {
   non_tempered_mode
 }
+corrected_seer <- is_tempering_workflow &&
+  requested_mode %in% c("seer_pilot_smoke", "seer_pilot", "seer_full")
 
 required_packages <- c(
   "posterior", "matrixStats", "ggplot2", "sf", "RColorBrewer", "ggpubr"
@@ -159,7 +162,15 @@ supplement_dir <- file.path(output_dir, "supplement")
 dir.create(diagnostics_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 
-n_chains <- 6L
+manifest <- NULL
+n_chains <- if (corrected_seer) {
+  manifest <- readRDS(file.path(input_dir, "run_manifest.rds"))
+  stopifnot(identical(manifest$run_mode, requested_mode),
+            identical(manifest$model_specification, requested_specification))
+  manifest$n_ladders
+} else {
+  6L
+}
 chain_names <- paste0("chain_", seq_len(n_chains))
 chain_files <- if (is_tempering_workflow) {
   file.path(
@@ -275,6 +286,14 @@ read_chain <- function(chain) {
 }
 
 first_chain <- read_chain(1L)
+include_cutoff_mcse <- corrected_seer || identical(first_chain$settings$latent_update, "gibbs")
+stored_prior <- first_chain$settings$covariance_prior
+if (is.null(stored_prior)) stored_prior <- manifest$covariance_prior
+stored_covariance_df <- stored_prior$df
+# The observation likelihood preserves the inverse-Wishart moment threshold.
+finite_covariance_variance <- isTRUE(
+  is.finite(stored_covariance_df) & stored_covariance_df > n_diseases + 3
+)
 saved_specification <- first_chain$settings$model_specification
 if (is.null(saved_specification)) {
   saved_specification <- first_chain$settings$cvrts
@@ -448,29 +467,20 @@ correlation_indices <- which(
   arr.ind = TRUE
 )
 
-build_dependence_parameters <- function(fit) {
+build_covariance_parameters <- function(fit, correlations = FALSE) {
+  indices <- if (correlations) correlation_indices else covariance_indices
+  prefix <- if (correlations) "correlation" else "Sigma"
   result <- matrix(
     NA_real_, nrow(fit$A),
-    nrow(covariance_indices) + nrow(correlation_indices)
+    nrow(indices)
   )
   for (draw in seq_len(nrow(fit$A))) {
     A_matrix <- A_vector_to_matrix(fit$A[draw, ])
-    Sigma <- A_matrix %*% t(A_matrix)
-    correlation <- stats::cov2cor(Sigma)
-    result[draw, ] <- c(
-      Sigma[covariance_indices], correlation[correlation_indices]
-    )
+    Sigma <- tcrossprod(A_matrix)
+    if (correlations) Sigma <- stats::cov2cor(Sigma)
+    result[draw, ] <- Sigma[indices]
   }
-  colnames(result) <- c(
-    paste0(
-      "Sigma.", covariance_indices[, "row"], ".",
-      covariance_indices[, "col"]
-    ),
-    paste0(
-      "correlation.", correlation_indices[, "row"], ".",
-      correlation_indices[, "col"]
-    )
-  )
+  colnames(result) <- paste(prefix, indices[, "row"], indices[, "col"], sep = ".")
   result
 }
 
@@ -563,7 +573,8 @@ summarise_posterior_agreement <- function(chain_summaries, pooled_summary) {
   }))
 }
 
-diagnose_draw_group <- function(group_key, group_label, builder) {
+diagnose_draw_group <- function(group_key, group_label, builder,
+                                finite_variance = TRUE) {
   cat("Diagnostics:", group_label, "... ")
   first_fit <- read_chain(1L)
   first_matrix <- as.matrix(builder(first_fit))
@@ -596,6 +607,10 @@ diagnose_draw_group <- function(group_key, group_label, builder) {
     summarise_draw_matrix(chain_matrix, chain_names[[chain]])
   }))
   pooled_summary <- summarise_pooled_array(draw_array)
+  if (!finite_variance) {
+    chain_summaries$sd <- NA_real_
+    pooled_summary$sd <- NA_real_
+  }
   posterior_summary <- rbind(chain_summaries, pooled_summary)
   posterior_summary$group <- group_label
   posterior_summary <- posterior_summary[
@@ -611,7 +626,8 @@ diagnose_draw_group <- function(group_key, group_label, builder) {
 
   diagnostic_summary <- as.data.frame(posterior::summarise_draws(
     posterior::as_draws_array(draw_array),
-    "rhat", "ess_bulk", "ess_tail", "mcse_mean"
+    "rhat", "ess_bulk", "ess_tail",
+    mcse_mean = if (finite_variance) posterior::mcse_mean else function(x) NA_real_
   ))
   diagnostic_summary$relative_mcse_mean <-
     diagnostic_summary$mcse_mean /
@@ -639,10 +655,12 @@ diagnose_draw_group <- function(group_key, group_label, builder) {
     median_bulk_ess = median(diagnostic_summary$ess_bulk[finite_bulk]),
     min_tail_ess = min(diagnostic_summary$ess_tail[finite_tail]),
     median_tail_ess = median(diagnostic_summary$ess_tail[finite_tail]),
-    max_mcse_mean = max(diagnostic_summary$mcse_mean[finite_mcse]),
-    max_relative_mcse_mean = max(
-      diagnostic_summary$relative_mcse_mean[finite_relative]
-    ),
+    max_mcse_mean = if (any(finite_mcse)) {
+      max(diagnostic_summary$mcse_mean[finite_mcse])
+    } else NA_real_,
+    max_relative_mcse_mean = if (any(finite_relative)) {
+      max(diagnostic_summary$relative_mcse_mean[finite_relative])
+    } else NA_real_,
     row.names = NULL
   )
   worst <- head(
@@ -658,7 +676,8 @@ diagnose_draw_group <- function(group_key, group_label, builder) {
   agreement_worst <- head(
     posterior_agreement[
       order(
-        posterior_agreement$standardized_mean_range,
+        if (finite_variance) posterior_agreement$standardized_mean_range
+        else posterior_agreement$between_chain_median_range,
         decreasing = TRUE, na.last = TRUE
       ),
     ],
@@ -715,8 +734,13 @@ diagnostic_specifications <- list(
   core = list("Core parameters", build_core_parameters),
   centered_beta = list("Centered regression coefficients", build_centered_beta),
   raw_A = list("Raw covariance-factor coordinates", build_raw_A),
-  dependence = list(
-    "Disease covariance and correlation", build_dependence_parameters
+  covariance = list(
+    "Disease covariance entries", build_covariance_parameters,
+    finite_variance = finite_covariance_variance
+  ),
+  correlation = list(
+    "Disease correlations",
+    function(fit) build_covariance_parameters(fit, correlations = TRUE)
   ),
   adjacency_cardinality = list(
     "Adjacency cardinality", build_adjacency_cardinality
@@ -734,7 +758,8 @@ diagnostic_results <- setNames(vector("list", length(diagnostic_specifications))
 for (group_key in names(diagnostic_specifications)) {
   specification <- diagnostic_specifications[[group_key]]
   diagnostic_results[[group_key]] <- diagnose_draw_group(
-    group_key, specification[[1L]], specification[[2L]]
+    group_key, specification[[1L]], specification[[2L]],
+    finite_variance = !identical(specification$finite_variance, FALSE)
   )
 }
 
@@ -1341,8 +1366,13 @@ boundary_cutoff_sensitivity <- do.call(
     incidence$absolute_distance_from_threshold <- abs(
       incidence$pooled_probability - pooled_row$threshold[[1L]]
     )
+    ranking <- if (include_cutoff_mcse && is.na(pooled_row$threshold[[1L]])) {
+      order(incidence$pooled_probability, decreasing = TRUE)
+    } else {
+      order(incidence$absolute_distance_from_threshold)
+    }
     head(
-      incidence[order(incidence$absolute_distance_from_threshold), ],
+      incidence[ranking, ],
       20L
     )
   })
@@ -2130,6 +2160,39 @@ if (is_tempering_workflow) {
   # Main-driver-compatible alias. Writing into the main diagnostics directory
   # intentionally replaces the earlier built-in acceptance table.
   diagnostic_tables$acceptance_rates <- acceptance_summary
+}
+
+if (include_cutoff_mcse) {
+  # Evaluate the actual edge indicators used in the FDR rule.
+  cutoff_edges <- boundary_cutoff_sensitivity
+  edge_indices <- match(cutoff_edges$boundary, neighbor_name)
+  disease_offsets <- (match(cutoff_edges$disease, disease_names) - 1L) *
+    n_counties
+  county_order <- order(final_perm)
+  left <- county_order[neighbor_list0[edge_indices, 1L]] + disease_offsets
+  right <- county_order[neighbor_list0[edge_indices, 2L]] + disease_offsets
+  edge_draws <- array(
+    NA_real_, dim = c(retained_draws, n_chains, nrow(cutoff_edges))
+  )
+  for (chain in seq_len(n_chains)) {
+    phi <- read_chain(chain)$phi
+    edge_draws[, chain, ] <- phi[, left, drop = FALSE] !=
+      phi[, right, drop = FALSE]
+  }
+  stopifnot(isTRUE(all.equal(
+    apply(edge_draws, 3L, mean), cutoff_edges$pooled_probability
+  )))
+  edge_mcse <- posterior::summarise_draws(
+    posterior::as_draws_array(edge_draws), "mcse_mean", "rhat", "ess_bulk"
+  )
+  edge_sd <- apply(edge_draws, 3L, stats::sd)
+  cutoff_edges$mcse_mean <- edge_mcse$mcse_mean
+  cutoff_edges$relative_mcse_mean <- cutoff_edges$mcse_mean /
+    ifelse(edge_sd > 0, edge_sd, NA_real_)
+  cutoff_edges$rhat <- edge_mcse$rhat
+  cutoff_edges$ess_bulk <- edge_mcse$ess_bulk
+  diagnostic_tables$boundary_cutoff_mcse <- cutoff_edges
+  rm(edge_draws, phi)
 }
 
 diagnostic_csv_manifest <- do.call(

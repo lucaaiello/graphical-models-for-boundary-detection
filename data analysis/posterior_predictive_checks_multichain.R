@@ -2,7 +2,7 @@ rm(list = ls())
 
 # SEER posterior predictive checks from adaptive-tempering chains
 # =============================================================================
-# This script does not run MCMC. By default, it uses all 150,000 retained cold
+# This script does not run MCMC. By default, it uses all 600,000 retained cold
 # posterior draws (25,000 from each of six chains) and generates one replicated
 # count dataset per draw for each of the learned-adjacency, mean-adjusted
 # learned-adjacency, and mean-adjusted fixed-adjacency specifications. No
@@ -22,7 +22,7 @@ input_root <- Sys.getenv(
     "data analysis", "multiple_chains_tempering_output"
   )
 )
-run_mode <- Sys.getenv("SEER_MULTICHAIN_RUN_MODE", unset = "hotter_final")
+run_mode <- Sys.getenv("SEER_MULTICHAIN_RUN_MODE", unset = "seer_full")
 output_dir <- Sys.getenv(
   "SEER_MULTICHAIN_PPC_OUTPUT",
   unset = file.path("data analysis", "ppc")
@@ -68,7 +68,7 @@ disease_names <- c("Lung", "Esophageal", "Larynx", "Colorectal")
 n_chains <- 6L
 ppc_seed <- as.integer(Sys.getenv("SEER_MULTICHAIN_PPC_SEED", unset = "84731"))
 ppc_draws_per_specification <- as.integer(Sys.getenv(
-  "SEER_MULTICHAIN_PPC_DRAWS", unset = "150000"
+  "SEER_MULTICHAIN_PPC_DRAWS", unset = if (run_mode == "seer_full") "600000" else "150000"
 ))
 unusual_threshold <- as.numeric(Sys.getenv(
   "SEER_MULTICHAIN_PPC_MIDTAIL_THRESHOLD", unset = "0.02"
@@ -192,7 +192,7 @@ missing_chain_files <- all_chain_files[!file.exists(all_chain_files)]
 if (length(missing_chain_files)) {
   stop(
     "The multiple-chain PPC inputs are incomplete. Complete the ",
-    "hotter_final run for all three specifications.\n",
+    run_mode, " run for all three specifications.\n",
     paste(" -", missing_chain_files, collapse = "\n"), call. = FALSE
   )
 }
@@ -604,8 +604,7 @@ write_text(c(
   paste0(
     "\\caption{Global posterior predictive summaries by cancer and model ",
     "specification. Each cell reports the posterior predictive mean followed ",
-    "by the 95\\% equal-tail predictive interval in brackets, based on ",
-    "150,000 retained posterior draws.}"
+    "by the 95\\% equal-tail predictive interval in brackets.}"
   ),
   "\\label{tab:seer_ppc_global}", "\\resizebox{\\textwidth}{!}{%",
   "\\begin{tabular}{llcccc}", "\\hline",

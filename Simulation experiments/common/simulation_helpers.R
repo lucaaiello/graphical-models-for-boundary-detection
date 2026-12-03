@@ -98,7 +98,23 @@ standardized_neighbor_differences <- function(x, adjacency) {
   differences
 }
 
+simulation_r3_output_directories <- function(experiments, plan) {
+  design <- utils::read.csv(file.path(experiments, "design.csv"), encoding = "UTF-8")
+  design <- design[design$assessment == "main" | design$timing, ]
+  keys <- with(design, paste0(tolower(true_spatial), "_", true_graph, "__",
+                              tolower(fit_spatial), "_", fit_graph))
+  directory <- design$source[match(plan$output, keys)]
+  stopifnot(!anyDuplicated(keys), !anyNA(directory), !anyDuplicated(directory))
+  setNames(file.path(experiments, directory), plan$output)
+}
+
 simulation_context <- function(q = 4L) {
+  context_file <- Sys.getenv("SIMULATION_CONTEXT_FILE")
+  if (nzchar(context_file)) {
+    context <- readRDS(context_file)[[as.character(q)]]
+    if (is.null(context)) stop("No simulation inputs for q = ", q, call. = FALSE)
+    return(context)
+  }
   simulation_require_packages(c("maps", "sf", "spdep", "mapproj", "Matrix"))
   county_map <- maps::map("county", "california", fill = TRUE, plot = FALSE)
   county_sf <- sf::st_as_sf(county_map)
@@ -750,11 +766,10 @@ simulation_execute_matching <- function(repo_root, experiment_directory,
 }
 
 simulation_execute_misspecified <- function(repo_root, experiment_directory,
-                                            true_graph, experiment_label) {
+                                            true_graph, experiment_label, fit_graphs) {
   simulation_require_packages(c("Rcpp", "RcppArmadillo", "posterior", "mvtnorm"))
   settings <- simulation_settings()
   context <- simulation_context(4L)
-  fit_graphs <- c("unstructured", "directed", "undirected")
   output_root <- file.path(experiment_directory, "results", paste0("true_", true_graph))
   replicate_directories <- setNames(
     file.path(output_root, paste0("fit_", fit_graphs), "replicates"), fit_graphs

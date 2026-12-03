@@ -18,7 +18,8 @@ repo_root <- normalizePath(repo_root, winslash = "/", mustWork = TRUE)
 source(file.path(repo_root, "Simulation experiments", "common", "simulation_helpers.R"))
 source(file.path(repo_root, "Simulation experiments", "common", "assessment_helpers.R"))
 
-experiment_dir <- file.path(repo_root, "Simulation experiments", "MCAR comparison")
+experiments <- file.path(repo_root, "Simulation experiments")
+experiment_dir <- file.path(experiments, "MCAR comparison")
 results_root <- file.path(experiment_dir, "results")
 table_dir <- file.path(results_root, "tables")
 diagnostic_dir <- file.path(results_root, "diagnostics")
@@ -26,15 +27,19 @@ simulation_create_directories(c(table_dir, diagnostic_dir))
 
 graphs <- c("unstructured", "directed", "undirected")
 display_graph <- setNames(c("Unstructured", "Directed", "Undirected"), graphs)
+design <- utils::read.csv(file.path(experiments, "design.csv"), encoding = "UTF-8")
+matching <- subset(design, performance & true_spatial == "CAR" & fit_spatial == "CAR" &
+                     true_graph == fit_graph)
+stopifnot(nrow(matching) == length(graphs), setequal(matching$true_graph, graphs))
 result_sets <- setNames(lapply(graphs, function(graph) {
   assessment_read_results(
-    file.path(results_root, paste0("true_", graph, "_fit_", graph), "replicates")
+    file.path(experiments, matching$source[matching$true_graph == graph], "replicates")
   )
 }), graphs)
-context <- simulation_context(4L)
+context <- readRDS(file.path(experiments, "common", "county_design.rds"))[["4"]]
 
 fdr_long <- do.call(rbind, lapply(graphs, function(graph) {
-  value <- assessment_boundary_performance(result_sets[[graph]], "fdr")
+  value <- assessment_r3_fdr_performance(result_sets[[graph]])
   value$graph <- display_graph[[graph]]
   value
 }))

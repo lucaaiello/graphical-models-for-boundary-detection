@@ -49,21 +49,35 @@ our_performance <- assessment_wide_performance(
 lee_performance <- assessment_wide_performance(
   assessment_boundary_performance(lee_results, "top", thresholds), "threshold"
 )
+mean_selected_boundaries <- function(results, thresholds) {
+  vapply(thresholds, function(threshold) {
+    counts <- vapply(results, function(result) {
+      sum(assessment_select_top(result$boundary_probabilities[1L, ], threshold))
+    }, integer(1L))
+    mean(counts)
+  }, numeric(1L))
+}
 table_S13 <- data.frame(
   T = thresholds,
+  our_selected = mean_selected_boundaries(our_results, thresholds),
   our_specificity = our_performance$specificity_d1,
   our_sensitivity = our_performance$sensitivity_d1,
+  lee_selected = mean_selected_boundaries(lee_results, thresholds),
   lee_specificity = lee_performance$specificity_d1,
   lee_sensitivity = lee_performance$sensitivity_d1
 )
 # RESULT: Supplementary Table S13 - Lee--Mitchell boundary comparison ---------
 assessment_save_table(
   table_S13, table_dir, "table_S13_lee_mitchell_boundary_comparison",
-  "Boundary detection comparison between our method and Lee and Mitchell (2012).",
+  paste(
+    "Boundary detection comparison between our method and Lee and Mitchell (2012).",
+    "Selected counts, specificity, and sensitivity are averaged over the simulated datasets.",
+    "All ties at each rank cutoff are retained."
+  ),
   "tab:simulation_lee_mitchell_boundaries",
   column_names = c(
-    "T", "Our specificity", "Our sensitivity",
-    "Lee--Mitchell specificity", "Lee--Mitchell sensitivity"
+    "T", "Our mean selected", "Our specificity", "Our sensitivity",
+    "Lee--Mitchell mean selected", "Lee--Mitchell specificity", "Lee--Mitchell sensitivity"
   )
 )
 assessment_save_diagnostics(

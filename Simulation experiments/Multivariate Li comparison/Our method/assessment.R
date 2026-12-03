@@ -15,12 +15,17 @@ repo_root <- normalizePath(repo_root, winslash = "/", mustWork = TRUE)
 source(file.path(repo_root, "Simulation experiments", "common", "simulation_helpers.R"))
 source(file.path(repo_root, "Simulation experiments", "common", "assessment_helpers.R"))
 
-experiment_dir <- file.path(
-  repo_root, "Simulation experiments", "Multivariate Li comparison", "Our method"
-)
+experiments <- file.path(repo_root, "Simulation experiments")
+experiment_dir <- file.path(experiments, "Multivariate Li comparison", "Our method")
 results_root <- file.path(experiment_dir, "results")
-setting <- "true_independent_car_fit_unstructured_dagar"
-results <- assessment_read_results(file.path(results_root, setting, "replicates"))
+design <- utils::read.csv(file.path(experiments, "design.csv"), encoding = "UTF-8")
+setting <- subset(design, performance & true_graph == "independent" & true_spatial == "CAR" &
+                    fit_graph == "unstructured" & fit_spatial == "DAGAR")
+stopifnot(nrow(setting) == 1L)
+results <- assessment_read_results(file.path(experiments, setting$source, "replicates"))
+stopifnot(all(vapply(results, function(result) {
+  identical(result$metadata$revision$iw, list(df = 6, scale = 0.2))
+}, logical(1L))))
 table_dir <- file.path(results_root, "tables")
 diagnostic_dir <- file.path(results_root, "diagnostics")
 simulation_create_directories(c(table_dir, diagnostic_dir))
@@ -40,35 +45,9 @@ assessment_save_table(
   column_names = c("T", rep(c("Specificity", "Sensitivity"), 4))
 )
 
-dependence_matrices <- lapply(results, function(result) {
-  values <- result$posterior_means$dependence
-  A <- matrix(0, 4, 4)
-  index <- 1L
-  for (row in 1:4) {
-    for (column in 1:row) {
-      A[row, column] <- values[index]
-      index <- index + 1L
-    }
-  }
-  A
-})
-mean_A <- Reduce("+", dependence_matrices) / length(dependence_matrices)
-# Match the reported calculation exactly: first average the posterior-mean
-# Cholesky matrices across replicates, then scale by the median diagonal of
-# that averaged matrix.
-diagonal_scale <- stats::median(abs(diag(mean_A)))
-relative_A <- abs(mean_A) / diagonal_scale
-relative_A[upper.tri(relative_A, diag = TRUE)] <- NA_real_
-dependence_pairs <- which(lower.tri(relative_A), arr.ind = TRUE)
-relative_table <- data.frame(
-  row = dependence_pairs[, 1L],
-  column = dependence_pairs[, 2L],
-  relative_magnitude = relative_A[dependence_pairs],
-  row.names = NULL
-)
 # RESULT NUMBER: Supplementary Section S5.4 - relative Cholesky magnitudes -----
 assessment_save_table(
-  relative_table, table_dir, "section_S5_4_relative_offdiagonal_A_magnitudes",
+  assessment_relative_offdiagonal(results), table_dir, "section_S5_4_relative_offdiagonal_A_magnitudes",
   "Relative absolute magnitudes of off-diagonal elements of the posterior mean Cholesky factor when data are generated independently.",
   "tab:simulation_li_relative_A",
   digits = 6L,

@@ -11,9 +11,9 @@ rm(list = ls())
 #
 # Required inputs for each of adj, meanadj, and mean:
 #   data analysis/multiple_chains_tempering_output/
-#     <specification>/hotter_final/ladders/ladder_[1-6]_cold_chain.rds
+#     <specification>/seer_full/ladders/ladder_[1-6]_cold_chain.rds
 #   data analysis/multiple_chains_tempering_output/
-#     <specification>/hotter_final/postprocessing/
+#     <specification>/seer_full/postprocessing/
 #       tempering_fdr_boundary_results.rds
 #
 # All generated artifacts are written below data analysis/sensitivity/.
@@ -26,7 +26,7 @@ input_root <- Sys.getenv(
     "data analysis", "multiple_chains_tempering_output"
   )
 )
-run_mode <- Sys.getenv("SEER_MULTICHAIN_RUN_MODE", unset = "hotter_final")
+run_mode <- Sys.getenv("SEER_MULTICHAIN_RUN_MODE", unset = "seer_full")
 output_dir <- Sys.getenv(
   "SEER_MULTICHAIN_SENSITIVITY_OUTPUT",
   unset = file.path("data analysis", "sensitivity")
@@ -214,7 +214,7 @@ load_specification <- function(specification) {
   if (length(missing)) {
     stop(
       "The completed multiple-chain input for '", specification,
-      "' is incomplete. Run its hotter_final analysis and post-processing.\n",
+      "' is incomplete. Complete its ", run_mode, " analysis and post-processing.\n",
       paste(" -", missing, collapse = "\n"), call. = FALSE
     )
   }
@@ -505,8 +505,7 @@ write_text(c(
   "\\centering",
   paste0(
     "\\caption{Disease-specific sensitivity of pooled posterior-FDR ",
-    "boundary selections based on 150,000 retained cold-posterior draws ",
-    "from six adaptive-tempering runs per specification.}"
+    "boundary selections pooled across the cold chains for each specification.}"
   ),
   "\\label{tab:seer_boundary_sensitivity}",
   "\\begin{tabular}{lrrrrrr}",

@@ -351,19 +351,14 @@ library(parallel)
 
 library(tictoc)
 
-# Baseline multiple-chain MCMC workflow ------------------------------
-# Six independent cold posterior chains are run with the original transition
-# structure: no tempering, targeted cancer-specific moves, latent-r block moves,
-# or covariance transport. The correction is limited to posterior consistency:
-# whenever rho, eta, or A changes the marginal Gaussian-copula transform, F_r
-# and u are updated in the same MH proposal and the induced likelihood change
-# is included. Proposal adaptation is restricted to warm-up.
-
-# Start with "quick" to verify compilation and data flow. Use "pilot" before
-# committing to "production". The "smoke" mode exists only for a minimal
-# engineering test. The environment variable permits non-interactive selection,
-# for example MCMC_MULTICHAIN_MODE=pilot.
+# Baseline multiple-chain MCMC workflow
+# Independent cold-chain SEER fits with scalar latent Gibbs updates.
+# Run from the repository root through data analysis/run_seer.R.
 run_mode <- Sys.getenv("MCMC_MULTICHAIN_MODE", unset = "production")
+if (Sys.getenv("SEER_LATENT_UPDATE", unset = "gibbs") != "gibbs") {
+  stop("The r3 SEER workflow uses the scalar Gibbs sampler.", call. = FALSE)
+}
+chain_transition_blocks <- "scalar latent Gibbs and non-tempered parameter updates"
 run_sampling <- TRUE
 # Reuse a completed chain only when its seed, MCMC settings, initialization, and
 # C++ source checksum all match the current configuration.
@@ -396,33 +391,31 @@ initialization_regimes <- if (identical(cvrts, "mean")) {
   )
 }
 
-stopifnot(run_mode %in% c("smoke", "quick", "pilot", "production"))
+stopifnot(run_mode %in% c("smoke", "pilot", "production"))
 smoke_test <- identical(run_mode, "smoke")
-quick_test <- identical(run_mode, "quick")
 medium_pilot <- identical(run_mode, "pilot")
 
 if (smoke_test) {
   warmup_iterations <- 5L
   retained_draws <- 2L
   sampling_thin <- 1L
-} else if (quick_test) {
-  warmup_iterations <- 1000L
-  retained_draws <- 200L
-  sampling_thin <- 5L
-} else if (medium_pilot) {
-  warmup_iterations <- 30000L
-  retained_draws <- 5000L
-  sampling_thin <- 10L
 } else {
-  warmup_iterations <- 300000L
-  retained_draws <- 50000L
+  # Match the tempered Gibbs run's cold-chain length.
+  warmup_iterations <- 50000L
+  retained_draws <- if (medium_pilot) {
+    4500L
+  } else {
+    as.integer(Sys.getenv("SEER_GIBBS_FULL_DRAWS", unset = "100000"))
+  }
   sampling_thin <- 10L
 }
 
 state_consistency_tolerance <- 1e-12
 
 sampling_iterations <- retained_draws * sampling_thin
-n_workers <- min(6L, n_chains)
+slots <- as.integer(Sys.getenv("SEER_GIBBS_WORKERS", unset = "6"))
+stopifnot(is.finite(slots), slots >= 1L)
+n_workers <- min(6L, n_chains, slots)
 
 output_root <- Sys.getenv(
   "MCMC_MULTICHAIN_OUTPUT_ROOT",
@@ -455,8 +448,7 @@ diagnostic_print <- function(object, ...) {
 }
 
 sampler_path <- normalizePath(
-  file.path("data analysis", "sampler_multiple_chains.cpp"),
-  mustWork = TRUE
+  file.path("data analysis", "sampler_seer_gibbs.cpp"), mustWork = TRUE
 )
 
 stopifnot(
@@ -471,7 +463,9 @@ stopifnot(
   state_consistency_tolerance > 0
 )
 
+sampler_cache <- getOption("rcpp.cache.dir", file.path(tempdir(), "seer_gibbs_cpp"))
 sampler_md5 <- unname(tools::md5sum(sampler_path))
+covariance_prior <- list(df = 6.0, scale = 0.2)
 
 model_arguments <- list(
   y = Y,
@@ -485,13 +479,20 @@ model_arguments <- list(
   Winc = Winc,
   Minc = Minc,
   alpha = 1,
-  n_atoms = 15L
+  n_atoms = 15L,
+  covariance_df = covariance_prior$df,
+  covariance_scale = covariance_prior$scale
 )
 
 cat("\nBaseline multiple-chain SEER run\n")
 cat("Start time:", format(Sys.time()), "\n")
 cat("Run mode:", run_mode, "\n")
 cat("Specification:", cvrts, "\n")
+cat("Latent update: scalar Gibbs\n")
+if (run_sampling) {
+  cat("Covariance prior: inverse-Wishart, df =", covariance_prior$df,
+      ", Psi =", covariance_prior$scale, "* I\n")
+}
 cat("Run new sampling:", run_sampling, "\n")
 cat("Reuse matching completed chains:", reuse_completed_chains, "\n")
 cat("Write pooled boundary map:", write_pooled_boundary_map, "\n")
@@ -501,7 +502,7 @@ cat("Warm-up iterations per chain:", warmup_iterations, "\n")
 cat("Sampling iterations per chain:", sampling_iterations, "\n")
 cat("Retained post-warmup draws per chain:", retained_draws, "\n")
 cat("Thinning:", sampling_thin, "\n")
-cat("Transition structure: non-tempered baseline blocks only\n")
+cat("Transition structure:", chain_transition_blocks, "\n")
 cat("State-consistency tolerance:", state_consistency_tolerance, "\n")
 cat("Chain seeds:", paste(chain_seeds, collapse = ", "), "\n")
 cat("Initialization regimes:\n")
@@ -514,8 +515,15 @@ cat("Output directory:", output_dir, "\n\n")
 cat("Diagnostics directory:", diagnostics_dir, "\n\n")
 
 if (run_sampling) {
-  cat("Compiling baseline C++ sampler on the main R session...\n")
-  Rcpp::sourceCpp(sampler_path)
+  cat("Compiling C++ sampler on the main R session...\n")
+  sampler_build <- Rcpp::sourceCpp(sampler_path, cacheDir = sampler_cache)
+  sampler_bindings <- list.files(
+    sampler_build$buildDirectory, pattern = "[.]cpp[.]R$", full.names = TRUE
+  )
+  if (length(sampler_bindings) != 1L) {
+    stop("Could not locate the compiled SEER Gibbs sampler bindings.")
+  }
+  sampler_bindings <- normalizePath(sampler_bindings, winslash = "/", mustWork = TRUE)
   cat("C++ compile check passed.\n")
 } else {
   cat(
@@ -552,6 +560,8 @@ run_one_chain <- function(chain_index) {
       identical(existing_fit$settings$burn, warmup_iterations) &&
       identical(existing_fit$settings$runs, retained_draws) &&
       identical(existing_fit$settings$thin, sampling_thin) &&
+      identical(existing_fit$settings$covariance_prior$df, model_arguments$covariance_df) &&
+      identical(existing_fit$settings$covariance_prior$scale, model_arguments$covariance_scale) &&
       identical(existing_fit$sampler_md5, sampler_md5) &&
       isTRUE(existing_fit$state_consistency$all_checks_passed)
 
@@ -614,7 +624,7 @@ run_one_chain <- function(chain_index) {
       )
       fit$output_file <- chain_file
       fit$progress_log_path <- progress_log_path
-      fit$quick_test <- quick_test
+      fit$quick_test <- FALSE
       fit$medium_pilot <- medium_pilot
       fit$run_mode <- run_mode
       fit$sampler_md5 <- sampler_md5
@@ -686,7 +696,6 @@ if (run_sampling) {
           "reuse_completed_chains",
           "run_mode",
           "cvrts",
-          "quick_test",
           "medium_pilot",
           "chain_output_dir",
           "log_dir",
@@ -695,13 +704,14 @@ if (run_sampling) {
         envir = environment()
       )
 
-      parallel::clusterEvalQ(cl, {
-        library(Rcpp)
-        library(RcppArmadillo)
-        Rcpp::sourceCpp(sampler_path)
+      # Load the controller's compiled DLL without entering sourceCpp's cache.
+      parallel::clusterCall(cl, function(bindings) {
+        loadNamespace("Rcpp")
+        loadNamespace("RcppArmadillo")
+        sys.source(bindings, envir = .GlobalEnv)
+        stopifnot(is.function(MADAGAR_chain))
         NULL
-      })
-
+      }, sampler_bindings)
       parallel::parLapply(cl, seq_len(n_chains), run_one_chain)
     },
     finally = parallel::stopCluster(cl)
@@ -745,11 +755,12 @@ if (run_sampling) {
       settings = list(
         run_mode = run_mode,
         smoke_test = smoke_test,
-        quick_test = quick_test,
+        quick_test = FALSE,
         medium_pilot = medium_pilot,
         run_sampling = run_sampling,
         reuse_completed_chains = reuse_completed_chains,
         sampler_md5 = sampler_md5,
+        covariance_prior = covariance_prior,
         n_chains = n_chains,
         chain_seeds = chain_seeds,
         initialization_regimes = initialization_regimes,
@@ -757,7 +768,7 @@ if (run_sampling) {
         retained_draws = retained_draws,
         sampling_thin = sampling_thin,
         sampling_iterations = sampling_iterations,
-        transition_blocks = "non-tempered baseline blocks only",
+        transition_blocks = chain_transition_blocks,
         state_consistency_tolerance = state_consistency_tolerance,
         cvrts = cvrts
       ),
@@ -803,6 +814,11 @@ if (run_sampling) {
 }
 
 chain_fits <- lapply(chain_files, readRDS)
+stored_priors <- lapply(chain_fits, function(fit) fit$settings$covariance_prior)
+if (length(unique(stored_priors)) != 1L) {
+  stop("Saved chains use different covariance priors.")
+}
+stored_covariance_df <- stored_priors[[1L]]$df
 
 stored_chain_ids <- vapply(chain_fits, `[[`, integer(1L), "chain_id")
 stored_seeds <- vapply(chain_fits, `[[`, integer(1L), "seed")
@@ -894,6 +910,10 @@ diagnostic_backend <- paste0(
 
 disease_names <- c("Lung", "Esophageal", "Larynx", "Colorectal")
 n_diseases <- length(disease_names)
+# The observation likelihood preserves the inverse-Wishart moment threshold.
+finite_covariance_variance <- isTRUE(
+  is.finite(stored_covariance_df) & stored_covariance_df > n_diseases + 3
+)
 n_counties <- nrow(Minc)
 parameters_per_disease <- ncol(chain_fits[[1]]$beta) / n_diseases
 intercept_columns <- seq(
@@ -1006,37 +1026,23 @@ correlation_indices <- which(
   arr.ind = TRUE
 )
 
-build_dependence_parameters <- function(fit) {
+build_covariance_parameters <- function(fit, correlations = FALSE) {
+  indices <- if (correlations) correlation_indices else covariance_indices
+  prefix <- if (correlations) "correlation" else "Sigma"
   result <- matrix(
     NA_real_,
     nrow = nrow(fit$A),
-    ncol = nrow(covariance_indices) + nrow(correlation_indices)
+    ncol = nrow(indices)
   )
 
   for (draw in seq_len(nrow(fit$A))) {
     A_matrix <- A_vector_to_matrix(fit$A[draw, ])
-    Sigma <- A_matrix %*% t(A_matrix)
-    correlation <- cov2cor(Sigma)
-    result[draw, ] <- c(
-      Sigma[covariance_indices],
-      correlation[correlation_indices]
-    )
+    Sigma <- tcrossprod(A_matrix)
+    if (correlations) Sigma <- stats::cov2cor(Sigma)
+    result[draw, ] <- Sigma[indices]
   }
 
-  colnames(result) <- c(
-    paste0(
-      "Sigma.",
-      covariance_indices[, "row"],
-      ".",
-      covariance_indices[, "col"]
-    ),
-    paste0(
-      "correlation.",
-      correlation_indices[, "row"],
-      ".",
-      correlation_indices[, "col"]
-    )
-  )
+  colnames(result) <- paste(prefix, indices[, "row"], indices[, "col"], sep = ".")
   result
 }
 
@@ -1068,14 +1074,14 @@ build_boundary_count <- function(fit) {
   result
 }
 
-summarise_draw_array <- function(draw_array) {
+summarise_draw_array <- function(draw_array, finite_variance) {
   as.data.frame(
     posterior::summarise_draws(
       posterior::as_draws_array(draw_array),
       "rhat",
       "ess_bulk",
       "ess_tail",
-      "mcse_mean"
+      mcse_mean = if (finite_variance) posterior::mcse_mean else function(x) NA_real_
     )
   )
 }
@@ -1174,7 +1180,7 @@ summarise_posterior_agreement <- function(chain_summaries, pooled_summary) {
   )
 }
 
-diagnose_draw_group <- function(group_name, builder) {
+diagnose_draw_group <- function(group_name, builder, finite_variance = TRUE) {
   first_chain <- builder(chain_fits[[1L]])
   variable_names <- colnames(first_chain)
   draw_array <- array(
@@ -1211,6 +1217,10 @@ diagnose_draw_group <- function(group_name, builder) {
     })
   )
   pooled_posterior_summary <- summarise_pooled_draw_array(draw_array)
+  if (!finite_variance) {
+    chain_posterior_summaries$sd <- NA_real_
+    pooled_posterior_summary$sd <- NA_real_
+  }
   posterior_summary <- rbind(
     chain_posterior_summaries,
     pooled_posterior_summary
@@ -1230,7 +1240,7 @@ diagnose_draw_group <- function(group_name, builder) {
     c("group", setdiff(names(posterior_agreement), "group"))
   ]
 
-  diagnostic_summary <- summarise_draw_array(draw_array)
+  diagnostic_summary <- summarise_draw_array(draw_array, finite_variance)
   diagnostic_summary$relative_mcse_mean <-
     diagnostic_summary$mcse_mean /
     pooled_posterior_summary$sd[
@@ -1298,7 +1308,8 @@ diagnose_draw_group <- function(group_name, builder) {
   agreement_worst <- head(
     posterior_agreement[
       order(
-        posterior_agreement$standardized_mean_range,
+        if (finite_variance) posterior_agreement$standardized_mean_range
+        else posterior_agreement$between_chain_median_range,
         decreasing = TRUE,
         na.last = TRUE
       ),
@@ -1309,7 +1320,11 @@ diagnose_draw_group <- function(group_name, builder) {
   diagnostic_cat("\n", group_name, "\n", sep = "")
   diagnostic_print(overview, row.names = FALSE)
   diagnostic_print(worst, row.names = FALSE)
-  diagnostic_cat("Largest standardized between-chain posterior-mean ranges\n")
+  diagnostic_cat(if (finite_variance) {
+    "Largest standardized between-chain posterior-mean ranges\n"
+  } else {
+    "Largest between-chain posterior-median ranges\n"
+  })
   diagnostic_print(agreement_worst, row.names = FALSE)
 
   rm(draw_array, first_chain)
@@ -1342,9 +1357,14 @@ diagnostic_results <- list(
     "Fitted log-risks (equivalently, relative risks)",
     build_log_risk
   ),
-  dependence = diagnose_draw_group(
-    "Disease covariance and correlation",
-    build_dependence_parameters
+  covariance = diagnose_draw_group(
+    "Disease covariance entries",
+    build_covariance_parameters,
+    finite_variance = finite_covariance_variance
+  ),
+  correlation = diagnose_draw_group(
+    "Disease correlations",
+    function(fit) build_covariance_parameters(fit, correlations = TRUE)
   ),
   adjacency_cardinality = diagnose_draw_group(
     "Adjacency cardinality",
@@ -2347,11 +2367,12 @@ all_results <- list(
   settings = list(
     run_mode = run_mode,
     smoke_test = smoke_test,
-    quick_test = quick_test,
+    quick_test = FALSE,
     medium_pilot = medium_pilot,
     run_sampling = run_sampling,
     reuse_completed_chains = reuse_completed_chains,
     sampler_md5 = sampler_md5,
+    covariance_prior = stored_priors[[1L]],
     write_pooled_boundary_map = write_pooled_boundary_map,
     n_chains = n_chains,
     chain_seeds = chain_seeds,
@@ -2360,7 +2381,7 @@ all_results <- list(
     sampling_iterations = sampling_iterations,
     retained_draws = retained_draws,
     sampling_thin = sampling_thin,
-    transition_blocks = "non-tempered baseline blocks only",
+    transition_blocks = chain_transition_blocks,
     state_consistency_tolerance = state_consistency_tolerance,
     cvrts = cvrts,
     diagnostic_backend = diagnostic_backend

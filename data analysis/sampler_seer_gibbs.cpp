@@ -1,5 +1,6 @@
 // [[Rcpp::depends(RcppArmadillo)]]
 
+// SEER sampler variant with scalar latent Gaussian Gibbs updates.
 // #include <Rcpp.h>
 #include <RcppArmadillo.h>
 using namespace Rcpp;
@@ -234,65 +235,172 @@ double ldmvnorm(int n, int q,
 
 }
 
-// Function to compute stick-breaking weights
-
-arma::vec makeprobs(arma::vec v) {
-
-  int m = v.n_elem;
-  arma::vec probs(m,arma::fill::zeros);
-
-  probs(0) = v(0);
-  probs(1) = std::exp(std::log(v(1)) + std::log(1 - v(0)));
-
-  for (int i = 2; i < m - 1; i++) {
-    probs(i) = std::exp(std::log(v(i)) + arma::sum(arma::log(1 - v.subvec(0, i - 1))));
+// The final atom holds the remaining stick mass. Log upper-tail
+// probabilities retain small intervals when their cumulative mass rounds to 1.
+arma::vec atom_cutpoints(const arma::vec& v) {
+  arma::vec cuts(v.n_elem + 1);
+  cuts(0) = -arma::datum::inf;
+  cuts(v.n_elem) = arma::datum::inf;
+  double log_remaining = 0.0;
+  for (arma::uword atom = 0; atom + 1 < v.n_elem; ++atom) {
+    log_remaining += std::log1p(-v(atom));
+    cuts(atom + 1) = R::qnorm(log_remaining, 0.0, 1.0, false, true);
   }
-
-  probs(m - 1) = 1 - sum(probs.subvec(0, m - 2));
-
-  return probs;
-
+  return cuts;
 }
 
-arma::ivec makeu(arma::vec F_r, arma::vec probs) {
+arma::ivec allocate_atoms(const arma::vec& r,
+                         const arma::vec& marginal_variance,
+                         const arma::vec& cuts) {
+  arma::ivec allocation(r.n_elem);
+  for (arma::uword id = 0; id < r.n_elem; ++id) {
+    const double sd = std::sqrt(marginal_variance(id));
+    arma::uword atom = 1;
+    while (r(id) > sd * cuts(atom)) ++atom;
+    allocation(id) = atom;
+  }
+  return allocation;
+}
 
-  int m1 = F_r.n_elem;
-  int m2 = probs.n_elem;
+struct GaussianInterval {
+  bool lower_tail;
+  double log_probability_low;
+  double log_probability_high;
+  double log_mass;
+};
 
-  arma::ivec u(m1, arma::fill::ones);
+GaussianInterval gaussian_interval(double lower, double upper,
+                                   double mean, double sd) {
+  const double a = (lower - mean) / sd;
+  const double b = (upper - mean) / sd;
+  const bool lower_tail = a < 0.0;
+  const double log_low = R::pnorm(lower_tail ? a : b, 0.0, 1.0, lower_tail, true);
+  const double log_high = R::pnorm(lower_tail ? b : a, 0.0, 1.0, lower_tail, true);
+  double log_mass = -arma::datum::inf;
+  if (log_high > log_low) {
+    log_mass = log_high + std::log(-std::expm1(log_low - log_high));
+  } else if (upper > lower && std::isfinite(lower) && std::isfinite(upper)) {
+    // At floating-point resolution adjacent bounds may have equal CDFs.
+    const double width = upper - lower;
+    const double midpoint = (lower + 0.5 * width - mean) / sd;
+    log_mass = R::dnorm(midpoint, 0.0, 1.0, true) + std::log(width) - std::log(sd);
+  }
+  return {lower_tail, log_low, log_high, log_mass};
+}
 
-  for (int k = 0; k < m1; k++) {
-    for (int l = 0; l < m2; l++) {
-      if (l == 0 && F_r(k) <= probs(0)){
-        u(k) = 1;
-      } else if (l > 0 && arma::sum(probs.subvec(0, l - 1)) < F_r(k) &&
-        F_r(k) <= arma::sum(probs.subvec(0, l))) {
-        u(k) = l + 1;
+double draw_gaussian_interval(double lower, double upper, double mean, double sd,
+                              const GaussianInterval& interval) {
+  const double uniform = R::runif(0.0, 1.0);
+  double draw;
+  if (interval.log_probability_high > interval.log_probability_low) {
+    const double log_probability = interval.log_probability_high + std::log1p(
+      (1.0 - uniform) * std::expm1(
+        interval.log_probability_low - interval.log_probability_high
+      )
+    );
+    const double z = R::qnorm(log_probability, 0.0, 1.0, interval.lower_tail, true);
+    draw = std::fma(sd, z, mean);
+  } else {
+    draw = std::fma(upper - lower, uniform, lower);
+  }
+  // Inverse-CDF and affine-transform rounding can land on an endpoint.
+  if (draw <= lower) draw = std::nextafter(lower, upper);
+  if (draw > upper) draw = upper;
+  if (!std::isfinite(draw) || !(draw > lower && draw <= upper)) {
+    stop("Could not draw a finite latent value inside the selected atom interval.");
+  }
+  return draw;
+}
+
+double draw_latent_coordinate(double mean, double sd, double marginal_sd,
+                              const arma::vec& cuts, const arma::vec& theta,
+                              double count, double log_offset, double x_beta,
+                              double inverse_temperature, int& allocation) {
+  const arma::uword n_atoms = theta.n_elem;
+  const arma::vec endpoints = marginal_sd * cuts;
+  std::vector<GaussianInterval> intervals;
+  intervals.reserve(n_atoms);
+  arma::vec log_weights(n_atoms);
+  for (arma::uword atom = 0; atom < n_atoms; ++atom) {
+    intervals.push_back(gaussian_interval(endpoints(atom), endpoints(atom + 1), mean, sd));
+    const double log_rate = log_offset + x_beta + theta(atom);
+    const double log_likelihood = std::isfinite(log_rate)
+      ? count * log_rate - std::exp(log_rate)
+      : -arma::datum::inf;
+    log_weights(atom) = intervals.back().log_mass + inverse_temperature * log_likelihood;
+  }
+  const double max_weight = log_weights.max();
+  if (!std::isfinite(max_weight)) {
+    stop("The latent Gibbs update has no finite atom interval weight.");
+  }
+  const arma::vec weights = arma::exp(log_weights - max_weight);
+  const double uniform = R::runif(0.0, arma::accu(weights));
+  double cumulative = 0.0;
+  arma::uword selected = log_weights.index_max();
+  for (arma::uword atom = 0; atom < n_atoms; ++atom) {
+    if (weights(atom) == 0.0) continue;
+    selected = atom;
+    cumulative += weights(atom);
+    if (uniform < cumulative) break;
+  }
+  allocation = selected + 1;
+  return draw_gaussian_interval(
+    endpoints(selected), endpoints(selected + 1), mean, sd, intervals[selected]
+  );
+}
+
+// For P = (inv_A' x I) diag(Q) (inv_A x I), the Gaussian conditional
+// mean is r_i - (P r)_i / P_ii and its variance is 1 / P_ii. Maintain
+// Q_h b_h as coordinates change instead of forming the full precision.
+int update_latent_field(arma::vec& r, arma::ivec& u, arma::vec& F_r,
+                        arma::mat& b, const arma::mat& inv_A,
+                        const std::vector<arma::mat>& Q,
+                        const arma::vec& marginal_variance, const arma::vec& cuts,
+                        const arma::vec& theta, const arma::vec& y,
+                        const arma::vec& log_offset, const arma::vec& X_beta,
+                        double inverse_temperature) {
+  const arma::uword n = b.n_rows;
+  const arma::uword q = b.n_cols;
+  arma::mat Qb(n, q);
+  for (arma::uword h = 0; h < q; ++h) Qb.col(h) = Q[h] * b.col(h);
+
+  int changed = 0;
+  for (arma::uword disease = 0; disease < q; ++disease) {
+    for (arma::uword county = 0; county < n; ++county) {
+      const arma::uword id = disease * n + county;
+      double precision = 0.0;
+      double precision_times_r = 0.0;
+      for (arma::uword h = disease; h < q; ++h) {
+        const double a = inv_A(h, disease);
+        precision += a * a * Q[h](county, county);
+        precision_times_r += a * Qb(county, h);
       }
+      if (!std::isfinite(precision) || precision <= 0.0 ||
+          !std::isfinite(precision_times_r)) {
+        stop("The latent Gibbs update has an invalid Gaussian conditional.");
+      }
+      const double sd = 1.0 / std::sqrt(precision);
+      const double mean = r(id) - precision_times_r / precision;
+      const double marginal_sd = std::sqrt(marginal_variance(id));
+      int allocation;
+      const double draw = draw_latent_coordinate(
+        mean, sd, marginal_sd, cuts, theta, y(id), log_offset(id), X_beta(id),
+        inverse_temperature, allocation
+      );
+      const double delta = draw - r(id);
+      for (arma::uword h = disease; h < q; ++h) {
+        const double shift = inv_A(h, disease) * delta;
+        Qb.col(h) += shift * Q[h].col(county);
+      }
+      r(id) = draw;
+      F_r(id) = arma::normcdf(draw, 0.0, marginal_sd);
+      changed += allocation != u(id);
+      u(id) = allocation;
     }
   }
-
-  return u;
-
-}
-
-int makeuk(double F_r, arma::vec probs) {
-
-  int m2 = probs.n_elem;
-
-  int uk = 1;
-
-  for (int l = 0; l < m2; l++) {
-    if (l == 0 && F_r <= probs(0)){
-      uk = 1;
-    } else if (l > 0 && arma::sum(probs.subvec(0, l - 1)) < F_r &&
-      F_r <= arma::sum(probs.subvec(0, l))) {
-      uk = l + 1;
-    }
-  }
-
-  return uk;
-
+  // Rebuild b after the sweep so roundoff cannot accumulate across sweeps.
+  b = compute_b(n, q, inv_A, r);
+  return changed;
 }
 
 // Function for numerical issues: inv_trans_par
@@ -449,15 +557,15 @@ double allocation_log_likelihood_difference(
 }
 
 // F_r is a deterministic marginal-Gaussian transform of r under the current
-// graph/covariance state, and u is then deterministic given F_r and the stick
-// weights. A retained draw outside this support is invalid. Fail immediately
+// graph/covariance state. Allocations use the equivalent Gaussian cutpoints.
+// A retained draw outside this support is invalid. Fail immediately
 // instead of silently writing an inconsistent state.
 void assert_state_consistency(
     const arma::vec& r,
     const arma::vec& marginal_Vr_diag,
     const arma::vec& F_r,
     const arma::ivec& u,
-    const arma::vec& probs,
+    const arma::vec& cuts,
     double tolerance,
     int chain_id,
     int iteration,
@@ -484,7 +592,7 @@ void assert_state_consistency(
     );
   }
   double maximum_gap = arma::max(arma::abs(expected_F - F_r));
-  arma::ivec expected_u = makeu(expected_F, probs);
+  arma::ivec expected_u = allocate_atoms(r, marginal_Vr_diag, cuts);
   int mismatches = static_cast<int>(arma::accu(expected_u != u));
   maximum_F_gap_seen = std::max(maximum_F_gap_seen, maximum_gap);
   maximum_u_mismatches_seen = std::max(
@@ -530,12 +638,12 @@ void assert_W_eta_consistency(
   }
 }
 
-// Baseline MADAGAR chain. The ordinary rho, eta, and A proposals
-// jointly update their deterministic F_r/u consequences and include the
-// resulting Poisson likelihood difference in the MH ratio. Its transition
-// blocks otherwise match the baseline sampler.cpp implementation.
+// Restartable segment of the MADAGAR chain. Priors and latent
+// Gaussian terms remain untempered; only the Poisson likelihood is raised to
+// inverse_temperature. This makes complete-state swaps between independently
+// updated replicas an exact parallel-tempering transition.
 // [[Rcpp::export]]
-List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
+List MADAGAR_tempered_segment(arma::vec y, arma::mat X, arma::mat Z1,
                            arma::mat Z2, arma::mat Z3, arma::vec E,
                            std::string cvrts, int q, arma::mat Winc,
                            arma::mat Minc, double alpha, int n_atoms,
@@ -544,7 +652,16 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
                            std::string initialization_regime = "original",
                            std::string progress_log_path = "",
                            bool print_progress = true,
-                           double state_consistency_tolerance = 1e-12) {
+                           double state_consistency_tolerance = 1e-12,
+                           double inverse_temperature = 1.0,
+                           Nullable<List> supplied_state = R_NilValue,
+                           Nullable<List> supplied_proposal = R_NilValue,
+                           int adaptation_offset = 0,
+                           bool adapt_proposals = true,
+                           bool reseed = true,
+                           double covariance_df = 6.0,
+                           double covariance_scale = 0.2,
+                           bool adapt_warmup_only = false) {
 
   if (runs <= 0) {
     stop("runs must be positive.");
@@ -574,12 +691,25 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       state_consistency_tolerance <= 0.0) {
     stop("state_consistency_tolerance must be positive and finite.");
   }
+  if (!std::isfinite(inverse_temperature) ||
+      inverse_temperature <= 0.0 || inverse_temperature > 1.0) {
+    stop("inverse_temperature must be in (0, 1].");
+  }
+  if (adaptation_offset < 0) {
+    stop("adaptation_offset must be non-negative.");
+  }
   if (cvrts != "adj" && cvrts != "mean" && cvrts != "meanadj") {
     stop("cvrts must be one of 'adj', 'mean', or 'meanadj'.");
   }
 
-  Function set_seed = Environment::base_env()["set.seed"];
-  set_seed(chain_seed);
+  if (!std::isfinite(covariance_df) || covariance_df <= q - 1 ||
+      !std::isfinite(covariance_scale) || covariance_scale <= 0.0) {
+    stop("The inverse-Wishart prior requires finite df > q - 1 and positive finite scale.");
+  }
+  if (reseed) {
+    Function set_seed = Environment::base_env()["set.seed"];
+    set_seed(chain_seed);
+  }
 
   int nq = y.n_elem;
   int n = nq / q;
@@ -592,6 +722,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       arma::any(y < 0.0) || arma::any(E <= 0.0)) {
     stop("y, X, and E must be finite; y must be non-negative and E positive.");
   }
+  const arma::vec log_offset = arma::log(E);
   if (Minc.n_rows != static_cast<arma::uword>(n) ||
       Minc.n_cols != static_cast<arma::uword>(n) ||
       Winc.n_rows != static_cast<arma::uword>(n) ||
@@ -700,7 +831,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
   } else if (initialization_regime == "random_prior_like") {
     theta = 0.25 * arma::randn<arma::vec>(n_atoms);
     beta = 0.10 * arma::randn<arma::vec>(p);
-    taus = arma::randg<double>(arma::distr_param(c, 1.0 / d2));
+    taus = R::rgamma(c, 1.0 / d2);
     v = 0.05 + 0.90 * arma::randu<arma::vec>(n_atoms);
     rho = 0.05 + 0.90 * arma::randu<arma::vec>(q);
     if (cvrts == "adj" || cvrts == "meanadj") {
@@ -755,6 +886,40 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     );
   }
 
+  // A tempering driver swaps and restarts complete model states. All
+  // deterministic quantities (W, Q, F_r, and u) are reconstructed below so
+  // stale cached values can never enter a restarted transition.
+  bool has_supplied_state = supplied_state.isNotNull();
+  arma::vec supplied_r;
+  if (has_supplied_state) {
+    List restart_state = as<List>(supplied_state);
+    const char* required_state_names[] = {
+      "beta", "theta", "tau", "V", "rho", "eta", "A", "r"
+    };
+    for (const char* name : required_state_names) {
+      if (!restart_state.containsElementNamed(name)) {
+        stop("supplied_state is missing '%s'.", name);
+      }
+    }
+    beta = as<arma::vec>(restart_state["beta"]);
+    theta = as<arma::vec>(restart_state["theta"]);
+    taus = as<double>(restart_state["tau"]);
+    v = as<arma::vec>(restart_state["V"]);
+    rho = as<arma::vec>(restart_state["rho"]);
+    eta = as<arma::vec>(restart_state["eta"]);
+    A_vec = as<arma::vec>(restart_state["A"]);
+    supplied_r = as<arma::vec>(restart_state["r"]);
+    if (beta.n_elem != static_cast<arma::uword>(p) ||
+        theta.n_elem != static_cast<arma::uword>(n_atoms) ||
+        v.n_elem != static_cast<arma::uword>(n_atoms) ||
+        rho.n_elem != static_cast<arma::uword>(q) ||
+        eta.n_elem != static_cast<arma::uword>(3 * q) ||
+        A_vec.n_elem != static_cast<arma::uword>(q * (q + 1) / 2) ||
+        supplied_r.n_elem != static_cast<arma::uword>(nq)) {
+      stop("supplied_state has an incompatible parameter dimension.");
+    }
+  }
+
   if (!theta.is_finite() || !beta.is_finite() ||
       !v.is_finite() || !rho.is_finite() ||
       !eta.is_finite() || !A_vec.is_finite()) {
@@ -769,11 +934,13 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     if (M1 <= 0.0 || M2 <= 0.0 || M3 <= 0.0) {
       stop("Covariate dissimilarity bounds must be positive.");
     }
-    for (int index = 0; index < 3 * q; index++) {
-      eta(index) = std::max(
-        1e-8,
-        std::min(eta(index), M(index) - 1e-8)
-      );
+    if (!has_supplied_state) {
+      for (int index = 0; index < 3 * q; index++) {
+        eta(index) = std::max(
+          1e-8,
+          std::min(eta(index), M(index) - 1e-8)
+        );
+      }
     }
     if (arma::any(eta <= 0.0) || arma::any(eta >= M)) {
       stop("Initialization violated an eta constraint.");
@@ -861,7 +1028,8 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     );
   }
 
-  arma::vec r = safe_zero_mean_gaussian(Vr, "initial latent-r");
+  arma::vec r = has_supplied_state ? supplied_r :
+    safe_zero_mean_gaussian(Vr, "initial latent-r");
 
   arma::mat b = compute_b(n, q, inv_A, r);
 
@@ -879,9 +1047,8 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
 
   Vr.reset();
 
-  arma::vec probs = makeprobs(v);
-
-  arma::ivec u = makeu(F_r,probs);
+  arma::vec cuts = atom_cutpoints(v);
+  arma::ivec u = allocate_atoms(r, marginal_Vr_diag, cuts);
 
   if (!r.is_finite() || !F_r.is_finite() ||
       arma::any(u < 1) || arma::any(u > n_atoms)) {
@@ -918,14 +1085,14 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     _["u"] = u
   );
 
-  double nu = 2.0;
-  arma::mat R = 0.1 * arma::eye(q,q);
+  const double nu = covariance_df;
+  // The inverse-Wishart kernel uses Psi = nu * R.
+  const arma::mat R = (covariance_scale / nu) * arma::eye(q, q);
   double lpA = log_density_A(A, inv_Sigma, R, nu);
 
   // Define scaling factors
   double s_theta = 0.0;
   double s_beta = 0.0;
-  arma::vec s_r = 0.0 * arma::ones<arma::vec>(nq);
   double s_vv = 0.0;
   double s_rhorho = 0.0;
   double s_etaeta = 0.0;
@@ -934,7 +1101,6 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
   // Copy inputs to matrices
   arma::vec m_theta = theta;
   arma::vec m_beta = beta;
-  arma::vec m_r = r;
   arma::vec m_vv = vv;
   arma::vec m_rhorho = rhorho;
   arma::vec m_etaeta = etaeta;
@@ -943,7 +1109,6 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
   // // Create diagonal matrices
   arma::mat R_theta = arma::eye(n_atoms,n_atoms);
   arma::mat R_beta = arma::eye(p,p);
-  arma::vec R_r = 0.01*arma::ones<arma::vec>(nq);
   arma::mat R_vv = arma::eye(n_atoms,n_atoms);
   arma::mat R_rhorho = arma::eye(q,q);
   arma::mat R_etaeta = arma::eye(q * 3, q * 3);
@@ -952,16 +1117,56 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
   // Apply scaling
   arma::mat xi_theta = std::exp(s_theta) * R_theta;
   arma::mat xi_beta = std::exp(s_beta) * R_beta;
-  arma::vec xi_r = arma::exp(s_r) % R_r;
   arma::mat xi_vv = std::exp(s_vv) * R_vv;
   arma::mat xi_rhorho = std::exp(s_rhorho) * R_rhorho;
   arma::mat xi_etaeta = std::exp(s_etaeta) * R_etaeta;
   arma::mat xi_A = std::exp(s_A) * R_A;
 
+  // Proposal adaptation belongs to a temperature, not to the model state.
+  // The R driver therefore keeps this object at its temperature when model
+  // states are swapped and passes it back on the next segment.
+  if (supplied_proposal.isNotNull()) {
+    List proposal = as<List>(supplied_proposal);
+    const char* required_proposal_names[] = {
+      "s_theta", "s_beta", "s_vv", "s_rhorho", "s_etaeta", "s_A",
+      "m_theta", "m_beta", "m_vv", "m_rhorho", "m_etaeta", "m_A",
+      "R_theta", "R_beta", "R_vv", "R_rhorho", "R_etaeta", "R_A"
+    };
+    for (const char* name : required_proposal_names) {
+      if (!proposal.containsElementNamed(name)) {
+        stop("supplied_proposal is missing '%s'.", name);
+      }
+    }
+    s_theta = as<double>(proposal["s_theta"]);
+    s_beta = as<double>(proposal["s_beta"]);
+    s_vv = as<double>(proposal["s_vv"]);
+    s_rhorho = as<double>(proposal["s_rhorho"]);
+    s_etaeta = as<double>(proposal["s_etaeta"]);
+    s_A = as<double>(proposal["s_A"]);
+    m_theta = as<arma::vec>(proposal["m_theta"]);
+    m_beta = as<arma::vec>(proposal["m_beta"]);
+    m_vv = as<arma::vec>(proposal["m_vv"]);
+    m_rhorho = as<arma::vec>(proposal["m_rhorho"]);
+    m_etaeta = as<arma::vec>(proposal["m_etaeta"]);
+    m_A = as<arma::vec>(proposal["m_A"]);
+    R_theta = as<arma::mat>(proposal["R_theta"]);
+    R_beta = as<arma::mat>(proposal["R_beta"]);
+    R_vv = as<arma::mat>(proposal["R_vv"]);
+    R_rhorho = as<arma::mat>(proposal["R_rhorho"]);
+    R_etaeta = as<arma::mat>(proposal["R_etaeta"]);
+    R_A = as<arma::mat>(proposal["R_A"]);
+    xi_theta = std::exp(s_theta) * R_theta;
+    xi_beta = std::exp(s_beta) * R_beta;
+    xi_vv = std::exp(s_vv) * R_vv;
+    xi_rhorho = std::exp(s_rhorho) * R_rhorho;
+    xi_etaeta = std::exp(s_etaeta) * R_etaeta;
+    xi_A = std::exp(s_A) * R_A;
+  }
+
   // Initialize variables
   int accepttheta = 0;
   int acceptbeta = 0;
-  arma::ivec acceptr(nq,arma::fill::zeros);
+  double r_allocation_changes = 0.0;
   int acceptv = 0;
   int acceptrho = 0;
   int accepteta = 0;
@@ -996,7 +1201,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     marginal_Vr_diag,
     F_r,
     u,
-    probs,
+    cuts,
     state_consistency_tolerance,
     chain_id,
     -1,
@@ -1010,6 +1215,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
   invariant_checks++;
 
   for (int iter = 0; iter < iterations; iter++) {
+    const bool adapt = adapt_proposals && (!adapt_warmup_only || iter < burn);
     int completed_iterations = iter + 1;
     int progress_percent =
       static_cast<int>(
@@ -1026,8 +1232,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
         elapsed_seconds *
         (iterations - completed_iterations) /
         static_cast<double>(completed_iterations);
-      std::string phase =
-        (iter < burn) ? "warmup" : "sampling";
+      std::string phase = adapt ? "warmup" : "sampling";
 
       std::ostringstream message;
       message
@@ -1048,8 +1253,8 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
         << " | theta "
         << static_cast<double>(accepttheta) /
           std::max(1, completed_iterations)
-        << " | r "
-        << static_cast<double>(arma::sum(acceptr)) /
+        << " | r allocation-change fraction "
+        << r_allocation_changes /
           static_cast<double>(nq) /
           std::max(1, completed_iterations)
         << " | v "
@@ -1077,7 +1282,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       }
     }
 
-    double iter07 = pow(iter + 2, -0.7);
+    double iter07 = pow(adaptation_offset + iter + 2, -0.7);
 
     /////////////////
     // Update beta //
@@ -1096,8 +1301,11 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     }
 
     for (int id = 0; id < nq; id++){
-      MH_beta +=  y(id) * (X_pro_beta(id) - X_beta(id)) -
-        E(id) * exp(theta(u(id) - 1)) * (exp(X_pro_beta(id)) - exp(X_beta(id)));
+      MH_beta += inverse_temperature * (
+        y(id) * (X_pro_beta(id) - X_beta(id)) -
+        E(id) * exp(theta(u(id) - 1)) *
+          (exp(X_pro_beta(id)) - exp(X_beta(id)))
+      );
     }
 
     MH_beta = finite_log_acceptance(MH_beta);
@@ -1110,7 +1318,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     }
 
     // Adapt only during warm-up; retained draws use a fixed transition kernel.
-    if (iter < burn) {
+    if (adapt) {
     // Update s_beta
     s_beta += iter07 * (std::exp(MH_beta) - 0.234);
 
@@ -1144,9 +1352,11 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     }
 
     for (int id = 0; id < nq; id++) {
-      MH_theta += y(id) * (pro_theta(u(id) - 1) - theta(u(id) - 1)) -
+      MH_theta += inverse_temperature * (
+        y(id) * (pro_theta(u(id) - 1) - theta(u(id) - 1)) -
         E(id) * std::exp(X_beta(id)) *
-        (std::exp(pro_theta(u(id) - 1)) - std::exp(theta(u(id) - 1)));
+          (std::exp(pro_theta(u(id) - 1)) - std::exp(theta(u(id) - 1)))
+      );
     }
 
     MH_theta = finite_log_acceptance(MH_theta);
@@ -1157,7 +1367,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       accepttheta++;
     }
 
-    if (iter < burn) {
+    if (adapt) {
     // Update s_theta
     s_theta += iter07 * (std::exp(MH_theta) - 0.234);
 
@@ -1181,68 +1391,11 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     // Update r //
     //////////////
 
-    arma::vec MH_r = arma::vec(nq, arma::fill::zeros);
-
-    for (int id = 0; id < nq; id++) {
-
-      arma::vec pro_r = r;
-      arma::vec pro_Fr = F_r;
-      arma::ivec pro_u = u;
-      arma::mat pro_b = b;
-
-      pro_r(id) = arma::randn<double>(arma::distr_param(r(id), std::sqrt(xi_r(id))));
-      pro_Fr(id) = arma::normcdf(
-        pro_r(id),
-        0.0,
-        std::sqrt(marginal_Vr_diag(id))
-      );
-      pro_u(id) = makeuk(pro_Fr(id), probs);
-
-      pro_b = compute_b(n, q, inv_A, pro_r);
-
-      double pro_r_dens = ldmvnorm(n, q, pro_b, A, Q, Tau);
-
-      MH_r(id) = pro_r_dens - r_dens +
-        y(id) * (theta(pro_u(id) - 1) - theta(u(id) - 1)) -
-        E(id) * std::exp(X_beta(id)) *
-        (std::exp(theta(pro_u(id) - 1)) - std::exp(theta(u(id) - 1)));
-
-      MH_r(id) = finite_log_acceptance(MH_r(id));
-
-      if (arma::randu() < std::exp(MH_r(id))) {
-        r(id) = pro_r(id);
-        F_r(id) = pro_Fr(id);
-        u(id) = pro_u(id);
-        b = pro_b;
-        r_dens = pro_r_dens;
-        acceptr(id)++;
-      }
-
-      // Scalar r coordinates use the one-dimensional random-walk target
-      // acceptance of 0.44.  Adaptation is restricted to burn-in so that the
-      // retained chain is generated by a fixed transition kernel.
-      if (iter < burn) {
-        s_r(id) += iter07 * (std::exp(MH_r(id)) - 0.44);
-        s_r(id) = std::max(-12.0, std::min(12.0, s_r(id)));
-
-        double dr_2 = r(id) - m_r(id);
-        m_r(id) += iter07 * dr_2;
-        R_r(id) =
-          (1.0 - iter07) * R_r(id) + iter07 * dr_2 * dr_2;
-        if (!std::isfinite(R_r(id)) || R_r(id) <= 0.0) {
-          stop("The adaptive scalar-r variance became invalid.");
-        }
-        xi_r(id) = std::exp(s_r(id)) * R_r(id);
-        if (!std::isfinite(xi_r(id))) {
-          stop("The adaptive scalar-r proposal variance became non-finite.");
-        }
-        xi_r(id) = std::max(1e-12, xi_r(id));
-      }
-
-    }
-
-    // The experimental r-block and transported A-row proposals from the
-    // enhanced sampler are intentionally excluded from this baseline build.
+    r_allocation_changes += update_latent_field(
+      r, u, F_r, b, inv_A, Q, marginal_Vr_diag, cuts, theta, y, log_offset,
+      X_beta, inverse_temperature
+    );
+    r_dens = ldmvnorm(n, q, b, A, Q, Tau);
 
     //////////////
     // Update v //
@@ -1255,11 +1408,8 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       pro_v(k) = inv_trans_par(pro_vv(k), 0.0, 1.0);
     }
 
-    // Calculate probabilities
-    arma::vec pro_probs = makeprobs(pro_v);
-
-    // Calculate u
-    arma::ivec pro_u = makeu(F_r, pro_probs);
+    arma::vec pro_cuts = atom_cutpoints(pro_v);
+    arma::ivec pro_u = allocate_atoms(r, marginal_Vr_diag, pro_cuts);
 
     double MH_vv = 0.0;
     for (int atom = 0; atom < n_atoms; atom++) {
@@ -1269,9 +1419,11 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     }
 
     for (int id = 0; id < nq; id++) {
-      MH_vv += y(id) * (theta(pro_u(id) - 1) - theta(u(id) - 1)) -
+      MH_vv += inverse_temperature * (
+        y(id) * (theta(pro_u(id) - 1) - theta(u(id) - 1)) -
         E(id) * std::exp(X_beta(id)) *
-        (std::exp(theta(pro_u(id) - 1)) - std::exp(theta(u(id) - 1)));
+          (std::exp(theta(pro_u(id) - 1)) - std::exp(theta(u(id) - 1)))
+      );
     }
 
     MH_vv = finite_log_acceptance(MH_vv);
@@ -1280,12 +1432,12 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     if (arma::randu() < std::exp(MH_vv)) {
       vv = pro_vv;
       v = pro_v;
-      probs = pro_probs;
+      cuts = pro_cuts;
       u = pro_u;
       acceptv++;
     }
 
-    if (iter < burn) {
+    if (adapt) {
     // Update s_vv
     s_vv += iter07 * (std::exp(MH_vv) - 0.234);
 
@@ -1309,8 +1461,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
     // Update taus //
     /////////////////
 
-    taus = arma::randg<double>(arma::distr_param(0.5 * n_atoms + c,
-                                                 1/(dot(theta,theta)/2 + d2)));
+    taus = R::rgamma(0.5 * n_atoms + c, 1.0 / (0.5 * arma::dot(theta, theta) + d2));
 
     ////////////////
     // Update rho //
@@ -1340,7 +1491,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       mu_r,
       arma::sqrt(rho_pro_marginal_Vr_diag)
     );
-    arma::ivec rho_pro_u = makeu(rho_pro_F_r, probs);
+    arma::ivec rho_pro_u = allocate_atoms(r, rho_pro_marginal_Vr_diag, cuts);
     int rho_u_changes = static_cast<int>(arma::accu(rho_pro_u != u));
     proposed_rho_u_changes += rho_u_changes;
     double rho_likelihood_difference =
@@ -1348,7 +1499,8 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
         y, E, X_beta, theta, rho_pro_u, u
       );
 
-    double MH_rhorho = pro_r_dens - r_dens + rho_likelihood_difference;
+    double MH_rhorho = pro_r_dens - r_dens +
+      inverse_temperature * rho_likelihood_difference;
     for (int disease = 0; disease < q; disease++) {
       MH_rhorho +=
         pro_rhorho(disease) -
@@ -1374,7 +1526,7 @@ List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
       accepted_rho_u_changes += rho_u_changes;
     }
 
-    if (iter < burn) {
+    if (adapt) {
     // Update s_rhorho
     s_rhorho += iter07 * (std::exp(MH_rhorho) - 0.234);
 
@@ -1437,7 +1589,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
       mu_r,
       arma::sqrt(eta_pro_marginal_Vr_diag)
     );
-    arma::ivec eta_pro_u = makeu(eta_pro_F_r, probs);
+    arma::ivec eta_pro_u = allocate_atoms(r, eta_pro_marginal_Vr_diag, cuts);
     int eta_u_changes = static_cast<int>(arma::accu(eta_pro_u != u));
     proposed_eta_u_changes += eta_u_changes;
     double eta_likelihood_difference =
@@ -1445,7 +1597,8 @@ if (cvrts == "adj" || cvrts == "meanadj") {
         y, E, X_beta, theta, eta_pro_u, u
       );
 
-    double MH_etaeta = pro_r_dens - r_dens + eta_likelihood_difference;
+    double MH_etaeta = pro_r_dens - r_dens +
+      inverse_temperature * eta_likelihood_difference;
     for (int coordinate = 0; coordinate < 3 * q; coordinate++) {
       MH_etaeta +=
         pro_etaeta(coordinate) -
@@ -1472,7 +1625,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
       accepted_eta_u_changes += eta_u_changes;
     }
 
-    if (iter < burn) {
+    if (adapt) {
     // Update s_etaeta
     s_etaeta += iter07 * (std::exp(MH_etaeta) - 0.234);
 
@@ -1550,7 +1703,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
         mu_r,
         arma::sqrt(A_pro_marginal_Vr_diag)
       );
-      A_pro_u = makeu(A_pro_F_r, probs);
+      A_pro_u = allocate_atoms(r, A_pro_marginal_Vr_diag, cuts);
       A_u_changes = static_cast<int>(arma::accu(A_pro_u != u));
       proposed_A_u_changes += A_u_changes;
       double A_likelihood_difference =
@@ -1559,7 +1712,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
         );
       MH_A = finite_log_acceptance(
         pro_r_dens - r_dens + pro_lpA - lpA +
-          A_likelihood_difference
+          inverse_temperature * A_likelihood_difference
       );
     }
 
@@ -1578,12 +1731,15 @@ if (cvrts == "adj" || cvrts == "meanadj") {
       accepted_A_u_changes += A_u_changes;
     }
 
-    if (iter < burn) {
+    if (adapt) {
     // Update s_A
     s_A += iter07 * (std::exp(MH_A) - 0.234);
 
-    // Broad numerical safeguards only.  The former lower bound at -4 could
-    // bind before the joint A proposal reached its target acceptance rate.
+    // Broad numerical safeguards only.  The former lower bound at -4 was
+    // active in the SEER pilot and prevented the adaptive random walk from
+    // shrinking enough to approach its target acceptance rate.  On the
+    // covariance scale exp(s_A), +/-12 remains finite while being far outside
+    // the range expected under ordinary proposal adaptation.
     s_A = std::max(-12.0, std::min(12.0, s_A));
 
     // Calculate dA_2 and update m_A in a single loop
@@ -1608,7 +1764,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
         marginal_Vr_diag,
         F_r,
         u,
-        probs,
+        cuts,
         state_consistency_tolerance,
         chain_id,
         iter,
@@ -1650,7 +1806,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
     marginal_Vr_diag,
     F_r,
     u,
-    probs,
+    cuts,
     state_consistency_tolerance,
     chain_id,
     iterations,
@@ -1701,16 +1857,13 @@ if (cvrts == "adj" || cvrts == "meanadj") {
   acceptance["theta_accepted"] = accepttheta;
   acceptance["theta_rate"] =
     static_cast<double>(accepttheta) / iterations;
-  acceptance["r_proposed"] = iterations * nq;
-  acceptance["r_accepted"] = arma::sum(acceptr);
-  acceptance["r_rate"] =
-    static_cast<double>(arma::sum(acceptr)) /
-    static_cast<double>(iterations * nq);
-  acceptance["r_accepted_by_coordinate"] = acceptr;
-  acceptance["r_rate_by_coordinate"] =
-    arma::conv_to<arma::vec>::from(acceptr) /
-    static_cast<double>(iterations);
-  acceptance["r_final_proposal_sd"] = arma::sqrt(xi_r);
+  const double r_gibbs_updates = static_cast<double>(iterations) * nq;
+  acceptance["r_proposed"] = 0;
+  acceptance["r_accepted"] = 0;
+  acceptance["r_rate"] = NA_REAL;
+  acceptance["r_gibbs_updates"] = r_gibbs_updates;
+  acceptance["r_allocation_changes"] = r_allocation_changes;
+  acceptance["r_allocation_change_rate"] = r_allocation_changes / r_gibbs_updates;
   acceptance["V_proposed"] = iterations;
   acceptance["V_accepted"] = acceptv;
   acceptance["V_rate"] =
@@ -1763,6 +1916,28 @@ if (cvrts == "adj" || cvrts == "meanadj") {
     _["u"] = u
   );
 
+  List proposal_state;
+  proposal_state["s_theta"] = s_theta;
+  proposal_state["s_beta"] = s_beta;
+  proposal_state["s_vv"] = s_vv;
+  proposal_state["s_rhorho"] = s_rhorho;
+  proposal_state["s_etaeta"] = s_etaeta;
+  proposal_state["s_A"] = s_A;
+  proposal_state["m_theta"] = m_theta;
+  proposal_state["m_beta"] = m_beta;
+  proposal_state["m_vv"] = m_vv;
+  proposal_state["m_rhorho"] = m_rhorho;
+  proposal_state["m_etaeta"] = m_etaeta;
+  proposal_state["m_A"] = m_A;
+  proposal_state["R_theta"] = R_theta;
+  proposal_state["R_beta"] = R_beta;
+  proposal_state["R_vv"] = R_vv;
+  proposal_state["R_rhorho"] = R_rhorho;
+  proposal_state["R_etaeta"] = R_etaeta;
+  proposal_state["R_A"] = R_A;
+  proposal_state["adaptation_iterations"] =
+    adaptation_offset + (adapt_proposals ? (adapt_warmup_only ? burn : iterations) : 0);
+
   List state_consistency = List::create(
     _["checks"] = invariant_checks,
     _["tolerance"] = state_consistency_tolerance,
@@ -1782,16 +1957,22 @@ if (cvrts == "adj" || cvrts == "meanadj") {
   settings["seed"] = chain_seed;
   settings["worker_pid"] = worker_pid;
   settings["initialization_regime"] = initialization_regime;
-  settings["cvrts"] = cvrts;
   settings["runs"] = runs;
   settings["burn"] = burn;
   settings["thin"] = thin;
   settings["iterations"] = iterations;
-  settings["sampler"] = "support_consistent_baseline";
-  settings["adaptation"] = "warmup_only";
+  settings["cvrts"] = cvrts;
+  settings["sampler"] = "seer_latent_gibbs";
+  settings["latent_update"] = "gibbs";
+  settings["adaptation"] =
+    adapt_warmup_only ? "warmup_only" : (adapt_proposals ? "enabled" : "frozen");
+  settings["adaptation_offset"] = adaptation_offset;
+  settings["inverse_temperature"] = inverse_temperature;
+  settings["covariance_prior"] = List::create(
+    _["df"] = covariance_df, _["scale"] = covariance_scale
+  );
   settings["state_consistency_tolerance"] = state_consistency_tolerance;
-  settings["transition_blocks"] =
-    "sampler.cpp baseline blocks; no tempering or supplementary moves";
+  settings["transition_blocks"] = "scalar latent Gibbs and baseline parameter updates";
 
   List result;
   result["chain_id"] = chain_id;
@@ -1801,6 +1982,7 @@ if (cvrts == "adj" || cvrts == "meanadj") {
   result["acceptance"] = acceptance;
   result["state_consistency"] = state_consistency;
   result["final_state"] = final_state;
+  result["proposal_state"] = proposal_state;
   result["log_likelihood"] = final_log_likelihood;
   result["beta"] = keepbeta;
   result["phi"] = keepphi;
@@ -1818,4 +2000,28 @@ if (cvrts == "adj" || cvrts == "meanadj") {
 
   return result;
 
+}
+
+// Cold-only entry point for the non-tempered driver. The same transitions run
+// at beta = 1, with proposal adaptation limited to the supplied burn-in.
+// [[Rcpp::export]]
+List MADAGAR_chain(arma::vec y, arma::mat X, arma::mat Z1,
+                   arma::mat Z2, arma::mat Z3, arma::vec E,
+                   std::string cvrts, int q, arma::mat Winc,
+                   arma::mat Minc, double alpha, int n_atoms,
+                   int runs, int burn, int thin,
+                   int chain_seed, int chain_id, int worker_pid,
+                   std::string initialization_regime = "original",
+                   std::string progress_log_path = "",
+                   bool print_progress = true,
+                   double state_consistency_tolerance = 1e-12,
+                   double covariance_df = 6.0,
+                   double covariance_scale = 0.2) {
+  return MADAGAR_tempered_segment(
+    y, X, Z1, Z2, Z3, E, cvrts, q, Winc, Minc, alpha, n_atoms, runs, burn,
+    thin, chain_seed, chain_id, worker_pid, initialization_regime,
+    progress_log_path, print_progress, state_consistency_tolerance,
+    1.0, R_NilValue, R_NilValue, 0, true, true, covariance_df,
+    covariance_scale, true
+  );
 }

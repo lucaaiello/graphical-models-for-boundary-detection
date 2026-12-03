@@ -85,6 +85,47 @@ assessment_boundary_performance <- function(results, method = c("fdr", "top"),
   do.call(rbind, rows)
 }
 
+assessment_r3_fdr_performance <- function(results, level = 0.05) {
+  diseases <- seq_len(nrow(results[[1L]]$boundary_probabilities))
+  replicates <- lapply(results, function(result) {
+    t(vapply(diseases, function(disease) {
+      probabilities <- result$boundary_probabilities[disease, ]
+      truth <- result$truth$boundaries[disease, ]
+      # Evaluate each cutoff with its entire tie group.
+      cutoffs <- sort(unique(probabilities))
+      fdr <- vapply(cutoffs, function(t) {
+        mean(1 - probabilities[probabilities >= t])
+      }, numeric(1L))
+      eligible <- which(fdr <= level)
+      selected <- if (length(eligible)) {
+        probabilities >= cutoffs[eligible[[1L]]]
+      } else {
+        rep(FALSE, length(probabilities))
+      }
+      discoveries <- sum(selected)
+      c(assessment_confusion(selected, truth),
+        n_true = sum(truth),
+        realized_fdp = if (discoveries) sum(selected & !truth) / discoveries else 0,
+        posterior_fdr = if (discoveries) mean(1 - probabilities[selected]) else NA_real_)
+    }, numeric(5L)))
+  })
+  metrics <- Reduce("+", lapply(replicates, function(x) replace(x, is.na(x), 0)))
+  observations <- Reduce("+", lapply(replicates, function(x) !is.na(x)))
+  data.frame(disease = diseases, metrics / observations)
+}
+
+assessment_relative_offdiagonal <- function(results) {
+  q <- nrow(results[[1L]]$boundary_probabilities)
+  average_A <- matrix(0, q, q)
+  average_A[upper.tri(average_A, diag = TRUE)] <- Reduce("+", lapply(results, function(result) {
+    result$posterior_means$dependence
+  })) / length(results)
+  average_A <- t(average_A)
+  pairs <- which(lower.tri(average_A), arr.ind = TRUE)
+  data.frame(row = pairs[, 1L], column = pairs[, 2L],
+             relative_magnitude = abs(average_A[pairs]) / median(abs(diag(average_A))))
+}
+
 assessment_estimated_adjacency <- function(result, context) {
   eta <- result$posterior_means$eta
   W <- simulation_adjacencies(context, eta = eta, learned = TRUE)

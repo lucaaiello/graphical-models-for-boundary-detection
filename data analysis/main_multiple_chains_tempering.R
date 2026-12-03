@@ -1,26 +1,8 @@
 rm(list = ls())
 
-# Adaptive parallel tempering for the SEER application
-# =============================================================================
-# This workflow is built from sampler_multiple_chains.cpp, not from
-# the deleted experimental tempering code. The number of replicas is explicit
-# and defaults to 16. During warm-up, the interior temperatures are adapted to remove local
-# exchange bottlenecks. The cold endpoint beta=1 and the selected hot endpoint
-# (0.05 by default and 0.01 for the hotter modes) are fixed because swap
-# acceptance alone cannot determine how much heating is needed to cross
-# posterior modes. The complete ladder and all local proposal scales are frozen
-# and validated before any retained draw is generated.
-#
-# Run from the repository root, for example in PowerShell:
-#   $env:MCMC_TEMPERING_SPECIFICATION = "adj"
-#   $env:MCMC_TEMPERING_MODE = "smoke"
-#   Rscript "data analysis/main_multiple_chains_tempering.R"
-# Specifications: adj, meanadj, mean.
-# Modes: smoke, quick, calibration, rhat_smoke, rhat, hotter_smoke,
-# hotter_pilot, hotter_final, production.
-# Results are stored under:
-#   data analysis/multiple_chains_tempering_output/
-#     <specification>/<mode>/
+# Adaptive parallel tempering for the SEER application.
+# Run from the repository root through data analysis/run_seer.R.
+# The cold chain uses scalar Gibbs updates. Sampling uses the frozen ladder.
 
 options(stringsAsFactors = FALSE)
 
@@ -74,25 +56,28 @@ if (cvrts %in% c("mean", "meanadj")) {
 
 # Controls --------------------------------------------------------------------
 
-run_mode <- Sys.getenv(
-  "MCMC_TEMPERING_MODE", unset = "smoke"
-)
-stopifnot(run_mode %in% c(
-  "smoke", "quick", "calibration", "rhat_smoke", "rhat",
-  "hotter_smoke", "hotter_pilot", "hotter_final", "production"
-))
-
+run_mode <- Sys.getenv("MCMC_TEMPERING_MODE", unset = "seer_pilot_smoke")
+if (Sys.getenv("SEER_LATENT_UPDATE", unset = "gibbs") != "gibbs") {
+  stop("The r3 SEER workflow uses the scalar Gibbs sampler.", call. = FALSE)
+}
+pilot_controls <- Sys.getenv(c("SEER_GIBBS_LATENT_NEIGHBORHOOD", "SEER_GIBBS_ATOM_SLICE"))
+if (any(pilot_controls == "1")) {
+  stop("Use the archived pilot workflow for neighborhood or atom slice updates.", call. = FALSE)
+}
+stopifnot(run_mode %in% c("seer_pilot_smoke", "seer_pilot", "seer_full"))
+smoke <- run_mode == "seer_pilot_smoke"
 n_temperatures <- as.integer(Sys.getenv(
-  "MCMC_TEMPERING_N_TEMPERATURES", unset = "16"
+  "MCMC_TEMPERING_N_TEMPERATURES", unset = if (smoke) "3" else "16"
 ))
+stopifnot(n_temperatures == if (smoke) 3L else 16L)
 beta_cold <- 1.0
 initial_beta_hot <- as.numeric(Sys.getenv(
-  "MCMC_TEMPERING_BETA_HOT", unset = "0.05"
+  "MCMC_TEMPERING_BETA_HOT", unset = "0.01"
 ))
 endpoint_strategy <- tolower(Sys.getenv(
   "MCMC_TEMPERING_ENDPOINT_STRATEGY", unset = "fixed"
 ))
-stopifnot(endpoint_strategy %in% c("fixed", "adaptive"))
+stopifnot(endpoint_strategy == "fixed")
 target_swap_acceptance <- 0.25
 minimum_acceptable_swap_acceptance <- 0.10
 adaptation_exponent <- 0.60
@@ -109,101 +94,20 @@ reuse_completed_ladders <- identical(
   tolower(Sys.getenv("MCMC_TEMPERING_REUSE", unset = "true")),
   "true"
 )
-complete_exchange_cycle <- run_mode %in% c(
-  "hotter_smoke", "hotter_pilot", "hotter_final"
+complete_exchange_cycle <- TRUE
+n_ladders <- if (smoke) 2L else 6L
+warmup_iterations <- if (smoke) 200L else 50000L
+retained_draws <- switch(run_mode,
+  seer_pilot_smoke = 16L,
+  seer_pilot = 4500L,
+  seer_full = as.integer(Sys.getenv("SEER_GIBBS_FULL_DRAWS", unset = "100000"))
 )
-
-if (run_mode == "hotter_smoke") {
-  n_ladders <- 1L
-  warmup_iterations <- 20L
-  retained_draws <- 4L
-  sampling_thin <- 2L
-  local_sweeps_per_swap <- 1L
-  sampling_sweeps_per_swap <- 1L
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- 2L
-  adaptation_window_rounds <- 2L
-} else if (run_mode == "rhat_smoke") {
-  n_ladders <- 6L
-  warmup_iterations <- 20L
-  retained_draws <- 4L
-  sampling_thin <- 2L
-  local_sweeps_per_swap <- 1L
-  sampling_sweeps_per_swap <- 1L
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- 2L
-  adaptation_window_rounds <- 2L
-} else if (run_mode == "smoke") {
-  n_ladders <- 1L
-  warmup_iterations <- 20L
-  retained_draws <- 4L
-  sampling_thin <- 1L
-  local_sweeps_per_swap <- 2L
-  sampling_sweeps_per_swap <- sampling_thin
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- retained_draws
-  adaptation_window_rounds <- 2L
-} else if (run_mode == "quick") {
-  n_ladders <- 1L
-  warmup_iterations <- 2000L
-  retained_draws <- 200L
-  sampling_thin <- 5L
-  local_sweeps_per_swap <- 5L
-  sampling_sweeps_per_swap <- sampling_thin
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- retained_draws
-  adaptation_window_rounds <- 20L
-} else if (run_mode == "calibration") {
-  n_ladders <- 1L
-  warmup_iterations <- 30000L
-  retained_draws <- 5000L
-  sampling_thin <- 10L
-  local_sweeps_per_swap <- 10L
-  sampling_sweeps_per_swap <- sampling_thin
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- retained_draws
-  adaptation_window_rounds <- 50L
-} else if (run_mode == "rhat") {
-  n_ladders <- 6L
-  warmup_iterations <- 50000L
-  retained_draws <- 25000L
-  sampling_thin <- 10L
-  local_sweeps_per_swap <- 5L
-  sampling_sweeps_per_swap <- 5L
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- 500L
-  adaptation_window_rounds <- 50L
-} else if (run_mode == "hotter_pilot") {
-  n_ladders <- 1L
-  warmup_iterations <- 30000L
-  retained_draws <- 5000L
-  sampling_thin <- 10L
-  local_sweeps_per_swap <- 5L
-  sampling_sweeps_per_swap <- 5L
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- 500L
-  adaptation_window_rounds <- 50L
-} else if (run_mode == "hotter_final") {
-  n_ladders <- 6L
-  warmup_iterations <- 50000L
-  retained_draws <- 25000L
-  sampling_thin <- 10L
-  local_sweeps_per_swap <- 5L
-  sampling_sweeps_per_swap <- 5L
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- 500L
-  adaptation_window_rounds <- 50L
-} else {
-  n_ladders <- 6L
-  warmup_iterations <- 300000L
-  retained_draws <- 50000L
-  sampling_thin <- 10L
-  local_sweeps_per_swap <- 10L
-  sampling_sweeps_per_swap <- sampling_thin
-  retained_draws_per_swap <- 1L
-  sampling_chunk_draws <- 1000L
-  adaptation_window_rounds <- 100L
-}
+sampling_thin <- 10L
+local_sweeps_per_swap <- 5L
+sampling_sweeps_per_swap <- 5L
+retained_draws_per_swap <- 1L
+sampling_chunk_draws <- 500L
+adaptation_window_rounds <- if (smoke) 2L else 50L
 
 stopifnot(
   is.finite(n_temperatures), n_temperatures >= 3L,
@@ -222,8 +126,7 @@ stopifnot(
   sampling_thin %% sampling_sweeps_per_swap == 0L,
   sampling_chunk_draws > 0L
 )
-if (run_mode %in% c("hotter_smoke", "hotter_pilot", "hotter_final") &&
-    abs(initial_beta_hot - 0.01) > 1e-12) {
+if (abs(initial_beta_hot - 0.01) > 1e-12) {
   stop(
     run_mode, " requires MCMC_TEMPERING_BETA_HOT=0.01.",
     call. = FALSE
@@ -239,6 +142,15 @@ initialization_regimes <- c(
   "weak_cross_dependence"
 )[seq_len(n_ladders)]
 
+# Each ladder advances its own stream through local updates and swaps.
+RNGkind("L'Ecuyer-CMRG")
+set.seed(ladder_seeds[[1L]])
+pilot_rng_streams <- list(.Random.seed)
+for (ladder in seq_len(n_ladders)[-1L]) {
+  pilot_rng_streams[[ladder]] <- parallel::nextRNGStream(
+    pilot_rng_streams[[ladder - 1L]]
+  )
+}
 output_root <- Sys.getenv(
   "MCMC_TEMPERING_OUTPUT_ROOT",
   unset = file.path(
@@ -259,12 +171,11 @@ diagnostic_table_file <- function(stem) {
 }
 
 sampler_path <- normalizePath(
-  file.path(
-    "data analysis", "sampler_multiple_chains_tempering.cpp"
-  ),
-  mustWork = TRUE
+  file.path("data analysis", "sampler_seer_gibbs.cpp"), mustWork = TRUE
 )
+sampler_cache <- getOption("rcpp.cache.dir", file.path(tempdir(), "seer_gibbs_cpp"))
 sampler_md5 <- unname(tools::md5sum(sampler_path))
+covariance_prior <- list(df = 6.0, scale = 0.2)
 
 run_manifest <- list(
   model_specification = model_specification,
@@ -279,8 +190,10 @@ run_manifest <- list(
   local_sweeps_per_swap = local_sweeps_per_swap,
   sampling_sweeps_per_swap = sampling_sweeps_per_swap,
   complete_exchange_cycle = complete_exchange_cycle,
-  sampler_md5 = sampler_md5
+  sampler_md5 = sampler_md5,
+  covariance_prior = covariance_prior
 )
+run_manifest$rng_streams <- pilot_rng_streams
 manifest_file <- file.path(output_dir, "run_manifest.rds")
 if (file.exists(manifest_file)) {
   saved_manifest <- readRDS(manifest_file)
@@ -317,7 +230,8 @@ if (file.exists(manifest_file)) {
         existing_chain$settings$sampling_sweeps_per_swap,
       complete_exchange_cycle =
         existing_chain$settings$complete_exchange_cycle,
-      sampler_md5 = existing_chain$sampler_md5
+      sampler_md5 = existing_chain$sampler_md5,
+      covariance_prior = existing_chain$settings$covariance_prior
     )
     expected_configuration <- run_manifest[names(existing_configuration)]
     configuration_comparison <- all.equal(
@@ -337,21 +251,14 @@ if (file.exists(manifest_file)) {
 model_arguments <- list(
   y = Y, X = X, Z1 = Z1, Z2 = Z2, Z3 = Z3, E = E,
   cvrts = cvrts, q = 4L, Winc = Winc, Minc = Minc,
-  alpha = 1, n_atoms = 15L
+  alpha = 1, n_atoms = 15L,
+  covariance_df = covariance_prior$df,
+  covariance_scale = covariance_prior$scale
 )
-
+model_arguments$reseed <- FALSE
 # Ladder adaptation -----------------------------------------------------------
 
 initial_inverse_temperatures <- function() {
-  if (run_mode %in% c("rhat_smoke", "rhat") && n_temperatures == 16L &&
-      endpoint_strategy == "fixed" && abs(initial_beta_hot - 0.05) < 1e-12) {
-    return(c(
-      1.00000000, 0.87621658, 0.75968419, 0.65203311,
-      0.54580492, 0.46603103, 0.38759378, 0.32345111,
-      0.26991076, 0.22110959, 0.17807059, 0.14000361,
-      0.11317276, 0.08519953, 0.06585721, 0.05000000
-    ))
-  }
   exp(seq(
     log(beta_cold), log(initial_beta_hot), length.out = n_temperatures
   ))
@@ -529,6 +436,17 @@ accumulate_acceptance <- function(total, current) {
       total$r_proposed_per_coordinate <- 0
     }
   }
+  if (!is.null(current$r_gibbs_updates)) {
+    for (name in c("r_gibbs_updates", "r_allocation_changes")) {
+      if (is.null(total[[name]])) total[[name]] <- 0
+      total[[name]] <- total[[name]] + current[[name]]
+    }
+  }
+  for (name in c("neighborhood_updates", "neighborhood_allocation_changes")) {
+    if (!is.null(current[[name]])) {
+      total[[name]] <- sum(total[[name]], current[[name]])
+    }
+  }
   for (name in count_names) total[[name]] <- total[[name]] + current[[name]]
   if (!is.null(current$r_accepted_by_coordinate)) {
     total$r_accepted_by_coordinate <-
@@ -543,13 +461,18 @@ accumulate_acceptance <- function(total, current) {
 finalize_acceptance <- function(counts) {
   output <- counts
   for (block in c("beta", "theta", "r", "V", "rho", "eta", "A")) {
-    output[[paste0(block, "_rate")]] <-
-      counts[[paste0(block, "_accepted")]] /
-      counts[[paste0(block, "_proposed")]]
+    proposed <- counts[[paste0(block, "_proposed")]]
+    output[[paste0(block, "_rate")]] <- if (proposed > 0) {
+      counts[[paste0(block, "_accepted")]] / proposed
+    } else NA_real_
   }
   if (!is.null(counts$r_accepted_by_coordinate)) {
     output$r_rate_by_coordinate <-
       counts$r_accepted_by_coordinate / counts$r_proposed_per_coordinate
+  }
+  if (!is.null(counts$r_gibbs_updates)) {
+    output$r_allocation_change_rate <-
+      counts$r_allocation_changes / counts$r_gibbs_updates
   }
   output
 }
@@ -579,6 +502,7 @@ run_one_ladder <- function(ladder_id) {
     existing <- tryCatch(readRDS(ladder_file), error = identity)
     if (!inherits(existing, "error") &&
         identical(existing$sampler_md5, sampler_md5) &&
+        identical(existing$settings$covariance_prior, covariance_prior) &&
         identical(existing$settings$run_mode, run_mode) &&
         identical(
           if (is.null(existing$settings$model_specification)) {
@@ -608,7 +532,11 @@ run_one_ladder <- function(ladder_id) {
   )
   if (length(stale_chunks)) unlink(stale_chunks)
 
-  set.seed(ladder_seed)
+  if (is.null(pilot_rng_streams)) {
+    set.seed(ladder_seed)
+  } else {
+    assign(".Random.seed", pilot_rng_streams[[ladder_id]], envir = .GlobalEnv)
+  }
   started <- Sys.time()
   inverse_temperatures <- initial_inverse_temperatures()
   states <- vector("list", n_temperatures)
@@ -1059,6 +987,10 @@ run_one_ladder <- function(ladder_id) {
       log_likelihood = log_likelihoods[[1L]],
       settings = list(
         model_specification = model_specification,
+        latent_update = "gibbs",
+        latent_neighborhood = FALSE,
+        atom_slice = FALSE,
+        covariance_prior = covariance_prior,
         run_mode = run_mode,
         sampler = "adaptive_parallel_tempering",
         endpoint_strategy = endpoint_strategy,
@@ -1133,11 +1065,7 @@ run_one_ladder <- function(ladder_id) {
     log_likelihoods = log_likelihoods,
     labels = labels,
     adaptation_offsets = adaptation_offsets,
-    rng_state = if (exists(".Random.seed", inherits = FALSE)) {
-      .Random.seed
-    } else {
-      NULL
-    },
+    rng_state = get0(".Random.seed", envir = .GlobalEnv, inherits = FALSE),
     completed_sampling_rounds = sampling_rounds,
     retained_draws = retained_draws,
     sampling_thin = sampling_thin,
@@ -1162,6 +1090,11 @@ cat("\nAdaptive parallel-tempering workflow\n")
 cat("Start:", format(Sys.time()), "\n")
 cat("SEER specification:", model_specification, "\n")
 cat("Mode:", run_mode, "\n")
+cat("Atom-value update: random-walk Metropolis\n")
+cat("Latent update: scalar Gibbs\n")
+cat("Covariance prior: inverse-Wishart, df =", covariance_prior$df,
+    ", Psi =", covariance_prior$scale, "* I\n")
+cat("RNG: separate L'Ecuyer-CMRG streams for each ladder\n")
 cat("Ladders:", n_ladders, "\n")
 cat("Temperatures per ladder:", n_temperatures, "\n")
 cat("Initial beta ladder:", paste(round(initial_inverse_temperatures(), 5), collapse = ", "), "\n")
@@ -1193,15 +1126,19 @@ cat("Complete odd-even exchange cycle:", complete_exchange_cycle, "\n")
 cat("Retained draws per disk chunk:", sampling_chunk_draws, "\n")
 cat("Output:", output_dir, "\n\n")
 
-Rcpp::sourceCpp(sampler_path)
+Rcpp::sourceCpp(sampler_path, cacheDir = if (is.null(sampler_cache)) {
+  getOption("rcpp.cache.dir", tempdir())
+} else sampler_cache)
 
 if (n_ladders == 1L) {
   run_status <- list(run_one_ladder(1L))
 } else {
-  workers <- min(n_ladders, parallel::detectCores(logical = FALSE))
+  slots <- as.integer(Sys.getenv("SEER_GIBBS_WORKERS", unset = "6"))
+  stopifnot(is.finite(slots), slots >= 1L)
+  workers <- min(n_ladders, slots)
   cl <- parallel::makeCluster(workers, outfile = "")
   export_names <- c(
-    "model_arguments", "sampler_path", "sampler_md5",
+    "model_arguments", "sampler_path", "sampler_md5", "covariance_prior",
     "model_specification", "run_mode", "n_temperatures", "beta_cold",
     "initial_beta_hot",
     "endpoint_strategy", "complete_exchange_cycle",
@@ -1215,6 +1152,7 @@ if (n_ladders == 1L) {
     "local_sweeps_per_swap", "sampling_sweeps_per_swap",
     "retained_draws_per_swap", "sampling_chunk_draws",
     "adaptation_window_rounds", "ladder_seeds", "initialization_regimes",
+    "pilot_rng_streams",
     "ladder_dir", "checkpoint_dir", "matrix_fields",
     "initial_inverse_temperatures", "adapt_inverse_temperatures",
     "swap_pairs_for_round", "perform_swaps", "update_round_trips",
@@ -1227,12 +1165,14 @@ if (n_ladders == 1L) {
   for (worker in seq_len(workers)) {
     one <- cl[worker]
     class(one) <- class(cl)
-    parallel::clusterCall(one, function(path) {
+    parallel::clusterCall(one, function(path, cache) {
       library(Rcpp)
       library(RcppArmadillo)
-      Rcpp::sourceCpp(path)
+      Rcpp::sourceCpp(path, cacheDir = if (is.null(cache)) {
+        getOption("rcpp.cache.dir", tempdir())
+      } else cache)
       TRUE
-    }, sampler_path)
+    }, sampler_path, sampler_cache)
   }
   run_status <- tryCatch(
     parallel::parLapply(cl, seq_len(n_ladders), run_one_ladder),
@@ -1356,58 +1296,22 @@ cardinality_summary <- do.call(rbind, lapply(seq_along(cold_chains), function(ch
 }))
 write.csv(cardinality_summary, diagnostic_table_file("cold_adjacency_cardinality"), row.names = FALSE)
 
-# Scalar-r adaptation diagnostics.  Proposal states remain attached to
-# temperatures during swaps, so these scales are indexed by ladder and
-# temperature rather than by replica label.
-r_proposal_summary <- do.call(rbind, lapply(
-  seq_along(final_tempering_states),
-  function(ladder) {
-    do.call(rbind, lapply(seq_len(n_temperatures), function(temperature) {
-      proposal <- final_tempering_states[[ladder]]$proposals[[temperature]]
-      if (is.null(proposal$s_r) || is.null(proposal$R_r)) {
-        stop("A final tempering state lacks scalar-r adaptation fields.")
-      }
-      data.frame(
-        ladder = ladder,
-        temperature = temperature,
-        coordinate = seq_along(proposal$s_r),
-        s_r = proposal$s_r,
-        R_r = proposal$R_r,
-        proposal_sd = sqrt(exp(proposal$s_r) * proposal$R_r)
-      )
-    }))
-  }
-))
-write.csv(
-  r_proposal_summary,
-  diagnostic_table_file("r_proposal_scales_by_temperature"),
-  row.names = FALSE
-)
-
-cold_r_acceptance_by_coordinate <- do.call(rbind, lapply(
-  seq_along(cold_chains),
-  function(ladder) {
-    rates <- cold_chains[[ladder]]$acceptance$r_rate_by_coordinate
-    if (is.null(rates)) {
-      stop("A cold chain lacks coordinate-specific scalar-r acceptance.")
-    }
-    data.frame(
-      ladder = ladder,
-      coordinate = seq_along(rates),
-      acceptance = rates
-    )
-  }
-))
-write.csv(
-  cold_r_acceptance_by_coordinate,
-  diagnostic_table_file("cold_r_acceptance_by_coordinate"),
-  row.names = FALSE
-)
-
+gibbs_movement <- do.call(rbind, lapply(seq_along(cold_chains), function(ladder) {
+  counts <- cold_chains[[ladder]]$acceptance
+  data.frame(
+    ladder = ladder,
+    updates = counts$r_gibbs_updates,
+    allocation_changes = counts$r_allocation_changes,
+    allocation_change_rate = counts$r_allocation_change_rate
+  )
+}))
+write.csv(gibbs_movement, diagnostic_table_file("cold_latent_gibbs_movement"),
+          row.names = FALSE)
 saveRDS(
   list(
     settings = list(
       model_specification = model_specification,
+      covariance_prior = covariance_prior,
       run_mode = run_mode, n_ladders = n_ladders,
       n_temperatures = n_temperatures,
       endpoint_strategy = endpoint_strategy,
@@ -1429,8 +1333,9 @@ saveRDS(
     ladder_quality = ladder_quality,
     temperature_cardinality_summary = temperature_cardinality_summary,
     cardinality_summary = cardinality_summary,
-    r_proposal_summary = r_proposal_summary,
-    cold_r_acceptance_by_coordinate = cold_r_acceptance_by_coordinate
+    r_proposal_summary = NULL,
+    gibbs_movement = gibbs_movement,
+    cold_r_acceptance_by_coordinate = NULL
   ),
   file.path(output_dir, "tempering_results.rds")
 )

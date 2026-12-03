@@ -1,0 +1,20 @@
+setting,true_graph,true_spatial,fit_graph,fit_spatial,performance,timing,assessment,source_run,source
+1,unstructured,DAGAR,unstructured,DAGAR,TRUE,TRUE,main,IW and DAGAR revision,Misspecified model/results/r3/dagar_unstructured__dagar_unstructured
+2,unstructured,DAGAR,directed,DAGAR,TRUE,FALSE,main,Optimized directed refit,Misspecified model/results/r3_directed/dagar_unstructured__dagar_directed
+3,unstructured,DAGAR,undirected,DAGAR,TRUE,FALSE,main,Preserved r2,Misspecified model/results/true_unstructured/fit_undirected
+4,directed,DAGAR,unstructured,DAGAR,TRUE,FALSE,main,IW and DAGAR revision,Misspecified model/results/r3/dagar_directed__dagar_unstructured
+5,directed,DAGAR,directed,DAGAR,TRUE,TRUE,main,Optimized directed pair,MCAR comparison/results/r3_directed_timing/dagar_directed__dagar_directed
+6,directed,DAGAR,undirected,DAGAR,TRUE,FALSE,main,Preserved r2,Misspecified model/results/true_directed/fit_undirected
+7,undirected,DAGAR,unstructured,DAGAR,TRUE,FALSE,main,IW and DAGAR revision,Misspecified model/results/r3/dagar_undirected__dagar_unstructured
+8,undirected,DAGAR,directed,DAGAR,TRUE,FALSE,main,Optimized directed refit,Misspecified model/results/r3_directed/dagar_undirected__dagar_directed
+9,undirected,DAGAR,undirected,DAGAR,TRUE,TRUE,main,IW and DAGAR revision,Misspecified model/results/r3/dagar_undirected__dagar_undirected
+10,unstructured,CAR,unstructured,CAR,TRUE,FALSE,main,IW and DAGAR revision,MCAR comparison/results/r3/car_unstructured__car_unstructured
+11,directed,CAR,directed,CAR,TRUE,FALSE,main,Optimized directed refit,MCAR comparison/results/r3/car_directed__car_directed
+12,undirected,CAR,undirected,CAR,TRUE,FALSE,main,Preserved r2,MCAR comparison/results/true_undirected_fit_undirected
+13,independent,CAR,unstructured,DAGAR,TRUE,FALSE,main,IW and DAGAR revision,Multivariate Li comparison/Our method/results/r3/car_independent__dagar_unstructured
+14,unstructured,DAGAR,unstructured,DAGAR,TRUE,FALSE,Lee–Mitchell,Preserved r2,Lee Mitchell comparison/results/our_method
+15,unstructured,DAGAR,lee_mitchell,Leroux CAR,TRUE,FALSE,Lee–Mitchell,Preserved r2,Lee Mitchell comparison/results/lee_mitchell
+16,unstructured,DAGAR,independent,CAR,TRUE,FALSE,Li et al.,Preserved r2,Multivariate Li comparison/Li_et_al_2015/results/true_unstructured_dagar_fit_independent_car
+17,unstructured,DAGAR,unstructured,CAR,FALSE,TRUE,,IW and DAGAR revision,Misspecified model/results/r3/dagar_unstructured__car_unstructured
+18,directed,DAGAR,directed,CAR,FALSE,TRUE,,Optimized directed pair,MCAR comparison/results/r3_directed_timing/dagar_directed__car_directed
+19,undirected,DAGAR,undirected,CAR,FALSE,TRUE,,IW and DAGAR revision,Misspecified model/results/r3/dagar_undirected__car_undirected
