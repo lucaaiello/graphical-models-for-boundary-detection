@@ -44,9 +44,8 @@ and six parallel workers. The earlier Windows 11/R 4.4.1 environment used
 core package versions including Rcpp 1.0.12,
 RcppArmadillo 15.2.3-1, Matrix 1.7-0, sf 1.0-21, spdep 1.3-13, and posterior
 1.6.1. `install.R` installs missing packages from CRAN; package versions are
-not pinned by a lockfile. Each new simulation run records `sessionInfo()` in
-its `run_metadata.rds` file so that the software environment used for a rerun
-can be audited.
+not pinned by a lockfile. Simulation drivers record software metadata in
+`run_metadata.rds` or `run_spec.rds`, depending on the driver.
 
 The exploratory California map script obtains 2016 cartographic-boundary
 county geometry through `tigris::counties()`. Its first execution therefore
