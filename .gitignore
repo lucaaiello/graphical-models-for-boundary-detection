@@ -16,6 +16,7 @@ data analysis/*
 !data analysis/postprocess_multiple_chains_tempering.R
 !data analysis/sampler_seer_gibbs.cpp
 !data analysis/sampler_sensitivity_multichain.R
+!data analysis/seer_boundary_map_geometry.R
 !data analysis/sensitivity_analysis_multichain.R
 !data analysis/validate_seer_manuscript_artifacts.R
 

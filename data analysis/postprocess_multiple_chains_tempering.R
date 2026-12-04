@@ -1769,37 +1769,10 @@ if (is_tempering_workflow) {
 # Boundary maps ----------------------------------------------------------------
 
 cat("Constructing California boundary geometries and paper-style maps...\n")
-county_geometry <- sf::st_geometry(ca.poly)
-edge_geometries <- vector("list", n_edges)
-valid_edge_geometry <- logical(n_edges)
-for (edge in seq_len(n_edges)) {
-  first_county <- neighbor_list0[edge, 1L]
-  second_county <- neighbor_list0[edge, 2L]
-  shared_border <- suppressWarnings(sf::st_intersection(
-    sf::st_boundary(county_geometry[first_county]),
-    sf::st_boundary(county_geometry[second_county])
-  ))
-  if (length(shared_border) && !all(sf::st_is_empty(shared_border))) {
-    linear_part <- shared_border[sf::st_dimension(shared_border) == 1L]
-    if (length(linear_part) && !all(sf::st_is_empty(linear_part))) {
-      edge_geometries[[edge]] <- sf::st_union(linear_part)[[1L]]
-      valid_edge_geometry[[edge]] <- TRUE
-    }
-  }
-}
-if (!all(valid_edge_geometry)) {
-  warning(
-    "No line geometry was found for ", sum(!valid_edge_geometry),
-    " neighboring county pair(s); those edges cannot be drawn."
-  )
-}
-edge_sf <- sf::st_sf(
-  edge_index = which(valid_edge_geometry),
-  boundary = neighbor_name[valid_edge_geometry],
-  geometry = sf::st_sfc(
-    edge_geometries[valid_edge_geometry], crs = sf::st_crs(ca.poly)
-  )
-)
+source(file.path("data analysis", "seer_boundary_map_geometry.R"), local = TRUE)
+boundary_geometry <- seer_boundary_geometry(ca.poly, neighbor_list0)
+edge_sf <- boundary_geometry$lines
+point_sf <- boundary_geometry$points
 
 scale_selected_widths <- function(probabilities, minimum = 0.5, maximum = 1) {
   if (!length(probabilities)) return(numeric())
@@ -1811,20 +1784,28 @@ scale_selected_widths <- function(probabilities, minimum = 0.5, maximum = 1) {
     diff(probability_range) * (maximum - minimum)
 }
 
-selected_edge_sf <- function(selected_names, probabilities) {
+add_selected_boundaries <- function(plot, selected_names, probabilities, color) {
   selected_indices <- match(selected_names, neighbor_name)
-  selected_indices <- selected_indices[
-    !is.na(selected_indices) & valid_edge_geometry[selected_indices]
-  ]
-  if (!length(selected_indices)) return(edge_sf[FALSE, , drop = FALSE])
-  selected <- edge_sf[
-    match(selected_indices, edge_sf$edge_index), , drop = FALSE
-  ]
-  selected$posterior_probability <- probabilities[selected_indices]
-  selected$line_width <- scale_selected_widths(
-    selected$posterior_probability, 0.5, 1
-  )
-  selected
+  selected_rows <- match(selected_indices, edge_sf$edge_index, nomatch = 0L)
+  lines <- edge_sf[selected_rows, , drop = FALSE]
+  if (nrow(lines)) {
+    lines$line_width <- scale_selected_widths(probabilities[lines$edge_index])
+    plot <- plot +
+      ggplot2::geom_sf(
+        data = lines, ggplot2::aes(linewidth = line_width),
+        color = color, inherit.aes = FALSE
+      ) +
+      ggplot2::scale_linewidth_identity()
+  }
+  point_rows <- match(selected_indices, point_sf$edge_index, nomatch = 0L)
+  points <- seer_boundary_points(point_sf[point_rows, , drop = FALSE])
+  if (nrow(points)) {
+    plot <- plot + ggplot2::geom_sf(
+      data = points, shape = 21, size = 2.8, fill = color, color = "white",
+      stroke = 0.35, inherit.aes = FALSE
+    )
+  }
+  plot
 }
 
 paper_map_theme <- function(title_size = 13) {
@@ -1842,7 +1823,6 @@ build_random_effect_boundary_plot <- function(
 ) {
   map_data <- ca.poly
   map_data$posterior_mean_random_effect <- random_effect_mean
-  selected <- selected_edge_sf(selected_names, probabilities)
   plot <- ggplot2::ggplot(map_data) +
     ggplot2::geom_sf(
       ggplot2::aes(fill = posterior_mean_random_effect),
@@ -1853,16 +1833,7 @@ build_random_effect_boundary_plot <- function(
     ) +
     ggplot2::ggtitle(paste0(disease, " (", length(selected_names), ")")) +
     paper_map_theme(13)
-  if (nrow(selected)) {
-    plot <- plot +
-      ggplot2::geom_sf(
-        data = selected,
-        ggplot2::aes(linewidth = line_width),
-        color = "blue", inherit.aes = FALSE
-      ) +
-      ggplot2::scale_linewidth_identity()
-  }
-  plot
+  add_selected_boundaries(plot, selected_names, probabilities, "blue")
 }
 
 # RESULT: Main Figure 5 / Supplementary Figures S13 and S22 -------------------
@@ -1924,23 +1895,13 @@ tryCatch(
 build_pair_boundary_plot <- function(
   pair_name, probabilities, selected_names, edge_color = "red"
 ) {
-  selected <- selected_edge_sf(selected_names, probabilities)
   plot <- ggplot2::ggplot(ca.poly) +
     ggplot2::geom_sf(
       fill = "white", color = "black", alpha = 0.6, linewidth = 0.25
     ) +
     ggplot2::ggtitle(paste0(pair_name, " (", length(selected_names), ")")) +
     paper_map_theme(12)
-  if (nrow(selected)) {
-    plot <- plot +
-      ggplot2::geom_sf(
-        data = selected,
-        ggplot2::aes(linewidth = line_width),
-        color = edge_color, inherit.aes = FALSE
-      ) +
-      ggplot2::scale_linewidth_identity()
-  }
-  plot
+  add_selected_boundaries(plot, selected_names, probabilities, edge_color)
 }
 
 # RESULT: Main Figure 6 / Supplementary Figures S14 and S23 -------------------
@@ -1982,12 +1943,8 @@ mutual_map_pdf <- file.path(
 ggplot2::ggsave(mutual_map_pdf, mutual_map_page, width = 12, height = 9)
 
 build_non_adjacency_plot <- function(disease, probabilities) {
-  drawn_indices <- which(probabilities > 0 & valid_edge_geometry)
-  drawn <- edge_sf[
-    match(drawn_indices, edge_sf$edge_index), , drop = FALSE
-  ]
-  drawn$non_adjacency_probability <- probabilities[drawn_indices]
-  drawn$line_width <- 2.5 * drawn$non_adjacency_probability
+  drawn <- edge_sf[which(probabilities[edge_sf$edge_index] > 0), , drop = FALSE]
+  drawn$line_width <- 2.5 * probabilities[drawn$edge_index]
   plot <- ggplot2::ggplot(ca.poly) +
     ggplot2::geom_sf(
       fill = "white", color = "black", alpha = 0.6, linewidth = 0.25
@@ -2002,6 +1959,17 @@ build_non_adjacency_plot <- function(disease, probabilities) {
         color = "blue", inherit.aes = FALSE
       ) +
       ggplot2::scale_linewidth_identity()
+  }
+  points <- point_sf[which(probabilities[point_sf$edge_index] > 0), , drop = FALSE]
+  if (nrow(points)) {
+    points$point_size <- 3 * sqrt(probabilities[points$edge_index])
+    plot <- plot +
+      ggplot2::geom_sf(
+        data = seer_boundary_points(points), ggplot2::aes(size = point_size),
+        shape = 21, fill = "blue", color = "white", stroke = 0.25,
+        inherit.aes = FALSE
+      ) +
+      ggplot2::scale_size_identity()
   }
   plot
 }

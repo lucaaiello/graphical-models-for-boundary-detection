@@ -628,40 +628,8 @@ ggplot2::ggsave(agreement_png, agreement_plot, width = 12, height = 11,
                 dpi = 300)
 
 # RESULT: Supplementary Figure S26 - learned versus fixed adjacency boundaries
-# Intersect county boundaries rather than the polygon interiors. Some polygons
-# in the maps database are not valid GEOS polygon rings, although their
-# boundaries are valid and were used successfully by the main postprocessor.
-county_geometry <- sf::st_geometry(reference$county_map)
-edge_geometries <- vector("list", n_edges)
-valid_geometry <- logical(n_edges)
-for (edge in seq_len(n_edges)) {
-  counties <- reference$edges[edge,]
-  shared_boundary <- suppressWarnings(sf::st_intersection(
-    sf::st_boundary(county_geometry[counties[[1]]]),
-    sf::st_boundary(county_geometry[counties[[2]]])
-  ))
-  if (!length(shared_boundary) || all(sf::st_is_empty(shared_boundary))) {
-    next
-  }
-  dimensions <- sf::st_dimension(shared_boundary)
-  linear_part <- shared_boundary[dimensions == 1L]
-  if (length(linear_part) && !all(sf::st_is_empty(linear_part))) {
-    edge_geometries[[edge]] <- sf::st_union(linear_part)[[1L]]
-    valid_geometry[[edge]] <- TRUE
-  }
-}
-if (!all(valid_geometry)) {
-  warning(
-    "No shared line geometry was recovered for ", sum(!valid_geometry),
-    " neighboring county pair(s); those edges are omitted from the map."
-  )
-}
-edge_geometry_sf <- sf::st_sf(
-  edge_id = which(valid_geometry),
-  geometry = sf::st_sfc(
-    edge_geometries[valid_geometry], crs = sf::st_crs(reference$county_map)
-  )
-)
+source(file.path("data analysis", "seer_boundary_map_geometry.R"), local = TRUE)
+boundary_geometry <- seer_boundary_geometry(reference$county_map, reference$edges)
 
 map_rows <- do.call(rbind, lapply(seq_len(n_diseases), function(disease) {
   adaptive <- results$meanadj$selections[, disease]
@@ -680,13 +648,13 @@ map_rows <- do.call(rbind, lapply(seq_len(n_diseases), function(disease) {
     stringsAsFactors = FALSE
   )
 }))
-map_edges <- merge(map_rows, edge_geometry_sf, by = "edge_id", sort = FALSE)
-map_edges <- sf::st_as_sf(map_edges)
-map_edges$category <- factor(
-  map_edges$category,
-  levels = c("Common", "Learned adjacency only", "Fixed adjacency only")
+map_rows$category <- factor(
+  map_rows$category, levels = c("Common", "Learned adjacency only", "Fixed adjacency only")
 )
-map_edges$cancer <- factor(map_edges$cancer, levels = disease_names)
+map_rows$cancer <- factor(map_rows$cancer, levels = disease_names)
+map_edges <- merge(boundary_geometry$lines, map_rows, by.x = "edge_index", by.y = "edge_id")
+map_points <- merge(boundary_geometry$points, map_rows, by.x = "edge_index", by.y = "edge_id")
+map_points <- seer_boundary_points(map_points, panel = "cancer")
 
 boundary_map_plot <- ggplot2::ggplot() +
   ggplot2::geom_sf(
@@ -696,6 +664,10 @@ boundary_map_plot <- ggplot2::ggplot() +
   ggplot2::geom_sf(
     data = map_edges, ggplot2::aes(color = category), linewidth = 1.1,
     lineend = "round", key_glyph = "path"
+  ) +
+  ggplot2::geom_sf(
+    data = map_points, ggplot2::aes(color = category), size = 2.8, shape = 16,
+    show.legend = FALSE
   ) +
   ggplot2::facet_wrap(~ cancer, ncol = 2) +
   ggplot2::scale_color_manual(values = c(

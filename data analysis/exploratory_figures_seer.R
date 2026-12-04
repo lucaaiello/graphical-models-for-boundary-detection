@@ -358,7 +358,7 @@ ggplot2::ggsave(
 # RESULT: Main Figure 3 - observed county covariate maps ----------------------
 figure_3 <- ggpubr::ggarrange(
   county_map("smoking_rate", "Smoking rate"),
-  county_map("over_65_rate", "Over 65 rate"),
+  county_map("over_65_rate", "Age 65+"),
   county_map("poverty_rate", "Below poverty rate"),
   nrow = 1L, ncol = 3L
 )

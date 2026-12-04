@@ -179,6 +179,20 @@ assessment_wide_performance <- function(performance, group_columns) {
 assessment_rmse <- function(results) {
   q <- nrow(results[[1L]]$boundary_probabilities)
   n <- length(results[[1L]]$truth$phi) / q
+  # The simulated outcomes use within-disease centered spatial effects.
+  # Put the fitted effects on that scale and transfer their means to the intercepts.
+  results <- lapply(results, function(result) {
+    phi <- matrix(result$posterior_means$phi, nrow = n, ncol = q)
+    truth_phi <- matrix(result$truth$phi, nrow = n, ncol = q)
+    spatial_means <- colMeans(phi)
+    coefficients_per_disease <- length(result$posterior_means$beta) / q
+    intercepts <- 1L + (seq_len(q) - 1L) * coefficients_per_disease
+    result$posterior_means$beta[intercepts] <-
+      result$posterior_means$beta[intercepts] + spatial_means
+    result$posterior_means$phi <- as.vector(sweep(phi, 2L, spatial_means))
+    result$truth$phi <- as.vector(sweep(truth_phi, 2L, colMeans(truth_phi)))
+    result
+  })
   squared_error <- function(estimate_name, truth_name, indices = NULL) {
     vapply(results, function(result) {
       estimate <- result$posterior_means[[estimate_name]]
@@ -205,8 +219,10 @@ assessment_rmse <- function(results) {
     theta = "theta", taud = "taud", v = "v", taus = "taus",
     rho = "rho", eta = "eta"
   )
+  free_breaks <- seq_len(length(results[[1L]]$truth$theta) - 1L)
   for (name in names(mapping)) {
-    values[name] <- sqrt(stats::median(squared_error(name, mapping[[name]])))
+    indices <- if (name == "v") free_breaks else NULL
+    values[name] <- sqrt(stats::median(squared_error(name, mapping[[name]], indices)))
   }
   values
 }
